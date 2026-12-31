@@ -1,0 +1,38 @@
+name: Windows tests
+
+on:
+  pull_request:
+    paths: &inputs
+      - 'src/**'
+      - 'tests/**'
+      - 'assets/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+      - '.cargo/**'
+      - 'packaging/windows/build.ps1'
+      - '.github/actions/windows-rust/**'
+      - '.github/workflows/windows-tests.yml'
+  push:
+    branches: [main]
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-rust
+      - name: Run unit and UI tests
+        run: ./packaging/windows/build.ps1 -TestOnly -Jobs 2

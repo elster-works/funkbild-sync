@@ -243,6 +243,7 @@ fn reconnect_uses_the_displayed_server_from_the_window_and_tray() {
         assert!(rt.find("error").is_none());
         assert!(rt.find("clip-0").is_none());
         assert!(rt.find("control").is_none());
+        assert!(labels(&rt).iter().any(|t| t == "Sign in with Library"));
         tap(&mut rt, "reconnect");
         assert!(rt.state.account_open && !rt.state.compact);
         assert_eq!(rt.state.url.text, rt.state.lib.instance);
@@ -811,6 +812,9 @@ fn tray_approval_can_be_cancelled_without_toggling_sync() {
         assert_eq!(rt.state.lib.running, running);
         assert_eq!(rt.state.connected, connected);
         assert!(rt.find("control").is_some());
+        if !connected {
+            assert!(labels(&rt).iter().any(|t| t == "Sign in with Library"));
+        }
     }
 }
 
@@ -1234,6 +1238,7 @@ fn library_consent_stacks_the_action_below_readable_text() {
         let [_, title, _, title_h] = bounds(&rt, "intro-title");
         let [x, y, w, h] = bounds(&rt, "intro-detail");
         let [_, button, _, button_h] = bounds(&rt, "connect-library");
+        assert!(labels(&rt).iter().any(|t| t == "Sign in with Library"));
         let [_, top, _, height] = bounds(&rt, "content");
         assert!(
             w >= 280. && (x + w / 2. - size.0 / 2.).abs() <= 1.,

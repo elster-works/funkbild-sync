@@ -5,6 +5,8 @@ use super::{HEADER, Palette};
 use crate::{Command, State, recent::Storage, transfer::storage_size};
 use rune::{ColorScheme, El, TextEdit, Tx, col, el, icon, row};
 
+pub(super) const SIGN_IN: &str = "Sign in with Library";
+
 pub(super) fn hostname(origin: &str) -> &str {
     origin
         .trim()
@@ -98,13 +100,8 @@ impl Palette {
             form = form.child(self.notice("login-error", message));
         }
         form.child(
-            self.button(
-                "login",
-                "Sign in with Library",
-                ButtonStyle::Primary,
-                connect,
-            )
-            .h(36.),
+            self.button("login", SIGN_IN, ButtonStyle::Primary, connect)
+                .h(36.),
         )
     }
 
@@ -130,24 +127,19 @@ impl Palette {
     }
 
     pub(super) fn reconnect(&self, compact: bool) -> El {
-        self.button(
-            "reconnect",
-            "Sign in again",
-            ButtonStyle::Primary,
-            move |s, tx| {
-                if !s.can_reconnect() {
-                    return;
-                }
-                if compact {
-                    s.show_full();
-                }
-                // Always use the host shown beside the action, even if an edit
-                // to the server field was dismissed without being submitted.
-                s.url = TextEdit::new(&s.lib.instance);
-                s.account_open = true;
-                connect(s, tx);
-            },
-        )
+        self.button("reconnect", SIGN_IN, ButtonStyle::Primary, move |s, tx| {
+            if !s.can_reconnect() {
+                return;
+            }
+            if compact {
+                s.show_full();
+            }
+            // Always use the host shown beside the action, even if an edit
+            // to the server field was dismissed without being submitted.
+            s.url = TextEdit::new(&s.lib.instance);
+            s.account_open = true;
+            connect(s, tx);
+        })
     }
 
     fn avatar(&self, s: &State, size: f32) -> El {
@@ -184,7 +176,7 @@ impl Palette {
         } else if s.connected || !s.lib.instance.is_empty() {
             hostname(&s.lib.instance)
         } else {
-            "Sign in"
+            SIGN_IN
         };
         let label = if signed_in {
             format!("Account menu for {title}")

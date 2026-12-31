@@ -52,7 +52,7 @@ Copy link appears next to published and unlisted clips here, in Library, and in 
 
 Open **Library** and search by title or game. **All clips** includes private drafts and clips from other devices. **Local originals** shows clips Sync can match to files on this computer. **Missing** lists previously paired originals you can restore.
 
-If you're still signed in with an older upload-only session, Library shows the last 20 clips synced on this computer. Choose [**Connect your library**](images/connect-library.png) and approve both permissions for the same account. Cancelling leaves your current access in place.
+If you're still signed in with an older upload-only session, Library shows the last 20 clips synced on this computer. Choose [**Sign in with Library**](images/connect-library.png) and approve both permissions for the same account. Cancelling leaves your current access in place.
 
 No folders are needed to browse. Sync fetches clip details and thumbnails without automatically saving videos. Select a clip and click its preview to stream the current cut, or **Edit in Funkbild** to open the editor and change the trim. Both open your browser, where you may need to sign in. The editor uses your browser account. Sync never asks for edit permissions.
 
@@ -105,7 +105,7 @@ Sync follows the desktop theme by default. Open the account menu and pick System
 
 ### Sync asks me to sign in again
 
-If Funkbild stops accepting a saved session, Sync pauses transfers. Click **Sign in again** in the bottom bar or tray. Use the same account and turn **Automatic sync** back on after approval. Temporary network errors retry on their own.
+If Funkbild stops accepting a saved session, Sync pauses transfers. Click **Sign in with Library** in the bottom bar or tray. Use the same account and turn **Automatic sync** back on after approval. Temporary network errors retry on their own.
 
 ### A transfer stopped
 

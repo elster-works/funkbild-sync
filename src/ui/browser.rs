@@ -1,5 +1,6 @@
 //! Library mirrors the owner's catalogue. Opening a clip streams its current
 //! cut in Funkbild. Only an explicit save or the archive writes a file.
+use super::account::SIGN_IN;
 use super::clips::{amount, clip_time, clip_url};
 use super::icons::{CLIPS, PLAY};
 use super::primitives::{ButtonStyle, INSET, flex, scroll_list, txt};
@@ -28,14 +29,11 @@ impl Palette {
         }
         if s.lib.library.is_none() {
             let title = "Browse clips from every device";
-            let detail = "Approve read access in your browser to see all your clips, including private drafts. You choose what to download.";
+            let detail = "Use the same account to approve access to all your clips, including private drafts. You choose what to download.";
             let connect = s.sign_in.is_none().then(|| {
-                self.button(
-                    "connect-library",
-                    "Connect your library",
-                    ButtonStyle::Primary,
-                    |s, _| s.connect_library(),
-                )
+                self.button("connect-library", SIGN_IN, ButtonStyle::Primary, |s, _| {
+                    s.connect_library()
+                })
             });
             if s.recent_rows(false).next().is_none() {
                 return page.child(self.introduction(&CLIPS, title, detail, connect));

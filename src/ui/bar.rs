@@ -1,6 +1,6 @@
 //! Transfer progress in the window and quick controls in the tray.
 use super::Palette;
-use super::account::hostname;
+use super::account::{SIGN_IN, hostname};
 use super::clips::{amount, clip_title};
 use super::icons::{PAUSE, PLAY};
 use super::primitives::{ButtonStyle, txt};
@@ -27,7 +27,7 @@ fn status(s: &State, compact: bool) -> (String, String) {
     } else if !s.connected && s.lib.signed_in {
         ("Connecting", host())
     } else if !s.connected {
-        ("Not signed in", "Sign in to upload clips".into())
+        ("Not signed in", String::new())
     } else if !s.lib.has_folders() {
         ("No folders yet", "Choose where you record".into())
     } else if !s.lib.has_active_folder() {
@@ -174,7 +174,7 @@ impl Palette {
             line
         } else if compact || !s.connected {
             let action = if !s.connected {
-                "Sign in"
+                SIGN_IN
             } else if s.lib.has_folders() {
                 "Open folders"
             } else {

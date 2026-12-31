@@ -2,7 +2,7 @@
 use super::icons::DOWN;
 use super::primitives::{ButtonStyle, INSET, flex, scroll_list, txt};
 use super::{HEADER, Palette};
-use crate::{Command, State, api::Access, recent::Storage, transfer::storage_size};
+use crate::{Command, State, recent::Storage, transfer::storage_size};
 use rune::{ColorScheme, El, TextEdit, Tx, col, el, icon, row};
 
 pub(super) fn hostname(origin: &str) -> &str {
@@ -14,17 +14,13 @@ pub(super) fn hostname(origin: &str) -> &str {
 }
 
 fn connect(s: &mut State, _: &mut Tx) {
-    sign_in(s, Access::for_sign_in(&s.url.text, &s.lib));
-}
-
-fn sign_in(s: &mut State, access: Access) {
     if s.sign_in.is_some() {
         return;
     }
     s.sign_in = Some(crate::api::SignIn::Checking);
     s.login_error = None;
     s.error.clear();
-    s.send(Command::Connect(s.url.text.clone(), access));
+    s.send(Command::Connect(s.url.text.clone()));
 }
 
 impl Palette {
@@ -35,16 +31,16 @@ impl Palette {
             .dialog("welcome", "Sign in to Funkbild")
             .w_full()
             .max_w(368.)
-            .padding(if tight { 20. } else { 24. })
-            .gap(if self.viewport.1 < 440. { 16. } else { 20. })
+            .padding(if tight { 16. } else { 24. })
+            .gap(if self.viewport.1 < 440. { 12. } else { 20. })
             .fill(self.surface)
             .child(
                 col()
                     .gap(6.)
                     .child(txt("Sign in to your server", 18., 600., self.fg))
-                    .child(
-                        self.prose("New recordings upload there as private drafts. You decide what to publish."),
-                    ),
+                    .child(self.prose(
+                        "Upload private drafts and browse your clips. You choose what to download.",
+                    )),
             );
         card = card.child(if s.sign_in.is_some() {
             self.approval(s)
@@ -82,7 +78,6 @@ impl Palette {
     }
 
     fn sign_in_form(&self, s: &State) -> El {
-        let library = Access::for_sign_in(&s.url.text, &s.lib) == Access::Library;
         let mut form =
             col()
                 .gap(12.)
@@ -102,31 +97,15 @@ impl Palette {
         if let Some(message) = &s.login_error {
             form = form.child(self.notice("login-error", message));
         }
-        form = form.child(
+        form.child(
             self.button(
                 "login",
-                if library {
-                    "Sign in with Library"
-                } else {
-                    "Continue in browser"
-                },
+                "Sign in with Library",
                 ButtonStyle::Primary,
                 connect,
             )
             .h(36.),
-        );
-        if library {
-            form = form.child(
-                self.button(
-                    "login-uploads",
-                    "Sign in for uploads only",
-                    ButtonStyle::Secondary,
-                    |s, _| sign_in(s, Access::Upload),
-                )
-                .h(36.),
-            );
-        }
-        form
+        )
     }
 
     fn approval(&self, s: &State) -> El {
@@ -229,7 +208,7 @@ impl Palette {
             .max_w(240.)
             .min_w(0.)
             .shrink()
-            // The chevron ends where the page does.
+            // Align the chevron with the window margin.
             .mr(-INSET)
             .gap(6.)
             .hover_group();
@@ -376,39 +355,42 @@ impl Palette {
             .child(self.account_details(s))
             .child(self.line())
             .child(
-                col()
-                    .padding(4.)
+                col().padding(4.).child(
+                    self.action("open-server", open, move |s, tx| {
+                        s.account_open = false;
+                        if tx.open_url(&url).is_err() {
+                            s.error = "Could not open the Funkbild web app in your browser".into();
+                        }
+                    })
+                    .h(50.)
                     .child(
-                        self.action("open-server", open, move |s, tx| {
-                            s.account_open = false;
-                            if tx.open_url(&url).is_err() {
-                                s.error =
-                                    "Could not open the Funkbild web app in your browser".into();
-                            }
-                        })
-                        .h(50.)
-                        .child(
-                            col()
-                                .min_w(0.)
-                                .grow(1.)
-                                .gap(3.)
-                                .child(self.label(open))
-                                .child(
-                                    self.small(hostname(&s.lib.instance))
-                                        .key("account-host")
-                                        .truncate_middle()
-                                        .help(&s.lib.instance),
-                                ),
-                        ),
-                    )
-                    .children(s.lib.library.is_some().then(|| {
-                        self.action("disconnect-library", "Switch to uploads only", |s, _| {
-                            s.library_access(false)
-                        })
-                        .child(self.label("Switch to uploads only"))
-                    })),
+                        col()
+                            .min_w(0.)
+                            .grow(1.)
+                            .gap(3.)
+                            .child(self.label(open))
+                            .child(
+                                self.small(hostname(&s.lib.instance))
+                                    .key("account-host")
+                                    .truncate_middle()
+                                    .help(&s.lib.instance),
+                            ),
+                    ),
+                ),
             )
             .child(self.line())
+            .children(s.lib.has_active_folder().then(|| {
+                let title = "Automatic sync";
+                self.action("sync-toggle", title, State::toggle)
+                    .role("switch")
+                    .checked(s.lib.running)
+                    .ml(4.)
+                    .mr(4.)
+                    .mt(4.)
+                    .child(self.label(title))
+                    .child(flex())
+                    .child(self.switch_track(s.lib.running, false))
+            }))
             .child(
                 row()
                     .center_y()

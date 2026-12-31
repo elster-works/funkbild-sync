@@ -1215,12 +1215,10 @@ pub mod tests {
     #[test]
     #[ignore = "run with tests/server.sh and a temporary browser session"]
     fn device_fixture() -> Result<()> {
-        for access in [Access::Upload, Access::Library] {
-            approve_device(access, access)?;
-        }
+        approve_device(Access::Library)?;
         // The Funkbild consent form allows deselecting a requested permission.
         // Never install a partial grant or leave it active on the server.
-        let err = approve_device(Access::Library, Access::Upload).unwrap_err();
+        let err = approve_device(Access::Upload).unwrap_err();
         ensure!(
             err.to_string().contains("read access"),
             "Unexpected partial consent result: {err}"
@@ -1228,7 +1226,7 @@ pub mod tests {
         Ok(())
     }
 
-    fn approve_device(access: Access, granted: Access) -> Result<()> {
+    fn approve_device(granted: Access) -> Result<()> {
         let origin = origin(&std::env::var("SYNC_TEST_URL")?)?;
         ensure!(
             origin.starts_with("http://127.0.0.1:"),
@@ -1238,7 +1236,6 @@ pub mod tests {
         let start = Instant::now();
         let (api, user) = Api::authorize(
             &origin,
-            access,
             || start.elapsed() > Duration::from_secs(8),
             |_| {},
             |url| {
@@ -1251,7 +1248,7 @@ pub mod tests {
                     "Expected device consent"
                 );
                 let mut params = confirmation.query_pairs().into_owned().collect::<Vec<_>>();
-                assert!(params.contains(&("scope".into(), access.permissions().join(" "))));
+                assert!(params.contains(&("scope".into(), "clips:read clips:upload_draft".into())));
                 assert!(params.contains(&("device_name".into(), "Funkbild Sync".into())));
                 params.push(("userId".into(), account.clone()));
                 params.push(("decision".into(), "approve".into()));

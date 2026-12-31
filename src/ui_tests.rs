@@ -11,13 +11,13 @@ fn tap(rt: &mut Runtime<State>, key: &str) {
     rt.frame(1. / 60.);
 }
 
-/// Scrolls the page until the control is clear of the bar at the bottom.
+/// Scroll until the control is inside the page, above any transfer bar.
 fn scroll_to(rt: &mut Runtime<State>, key: &str) {
     for _ in 0..40 {
         rt.frame(1. / 60.);
-        let (_, bottom) = rt.find("bar").expect("Missing bar");
+        let [_, top, _, height] = bounds(rt, "content");
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
-        if y < bottom - 60. {
+        if y < top + height - 20. {
             return;
         }
         rt.wheel(x, 200., -40.);
@@ -159,17 +159,17 @@ fn account_menu_names_the_user_and_opens_the_displayed_instance() {
     for label in [
         "Alex Walker",
         "@player",
-        "Switch to uploads only",
         "Open web app in browser",
         "funkbild.example",
     ] {
         assert!(text.iter().any(|t| t == label), "Missing {label}");
     }
     assert!(!text.iter().any(|t| t == "Uploads and Library"));
+    assert!(rt.find("disconnect-library").is_none());
     for key in [
         "account",
         "open-server",
-        "disconnect-library",
+        "sync-toggle",
         "theme-dark",
         "disconnect",
     ] {
@@ -257,7 +257,7 @@ fn reconnect_uses_the_displayed_server_from_the_window_and_tray() {
 }
 
 #[test]
-fn expired_library_sessions_can_reconnect_without_read_access() {
+fn cancelling_reconnection_preserves_the_archive() {
     let mut state = State::default();
     scenes::reconnect(&mut state);
     state.account_open = true;
@@ -277,12 +277,8 @@ fn expired_library_sessions_can_reconnect_without_read_access() {
     assert!(rt.find("manage-downloads").is_none());
     assert!(rt.find("browse-downloads").is_none());
     assert!(rt.find("reconnect").is_none());
-    assert!(rt.find("login-uploads").is_some());
-    rt.update(|s, _| s.url = TextEdit::new("https://other.example"));
-    rt.frame(0.);
     assert!(rt.find("login-uploads").is_none());
-    rt.update(|s, _| s.url = TextEdit::new(&s.lib.instance));
-    tap(&mut rt, "login-uploads");
+    tap(&mut rt, "login");
     assert_eq!(rt.state.sign_in, Some(api::SignIn::Checking));
     tap(&mut rt, "cancel");
     assert!(rt.state.lib.downloads.is_some());
@@ -315,7 +311,19 @@ fn clicks_around_the_text_focus_the_whole_field() {
 fn first_run_asks_for_a_server_before_showing_anything_else() {
     let mut rt = Runtime::new(State::default(), ui::view, (760., 500.), Env::default());
     rt.frame(0.);
-    for key in ["folders", "library", "connection", "choose", "bar"] {
+    assert!(
+        labels(&rt)
+            .iter()
+            .any(|label| label == "Sign in with Library")
+    );
+    for key in [
+        "folders",
+        "library",
+        "connection",
+        "choose",
+        "bar",
+        "login-uploads",
+    ] {
         assert!(rt.find(key).is_none(), "{key}");
     }
     rt.update(|s, _| s.url = TextEdit::new("https://clips.example.org"));
@@ -335,9 +343,14 @@ fn first_run_asks_for_a_server_before_showing_anything_else() {
         s.connected = true;
         s.account_open = false;
         s.lib.instance = "https://clips.example.org".into();
+        s.lib.connect_library();
+        s.browser.rows = Some(Vec::new());
     });
     rt.frame(1. / 60.);
     assert!(rt.find("url").is_none() && rt.find("choose").is_some());
+    tap(&mut rt, "library");
+    assert!(rt.find("connect-library").is_none());
+    assert!(rt.find("library-folders").is_some());
 }
 
 #[test]
@@ -485,6 +498,87 @@ fn missing_pairs_stay_out_of_recent_and_tray_while_local_copies_can_be_reuploade
 }
 
 #[test]
+fn empty_folders_offers_recording_setup_and_library_actions_without_a_destination() {
+    for size in [MIN, FULL] {
+        let mut state = State::default();
+        let (_, setup) = scenes::SCENES
+            .iter()
+            .find(|(name, _)| *name == "no-folders")
+            .unwrap();
+        setup(&mut state);
+        let mut rt = Runtime::new(state, ui::view, size, Env::default());
+        rt.frame(0.);
+        let [_, icon, _, h] = bounds(&rt, "intro-icon");
+        assert!(icon + h <= bounds(&rt, "intro-title")[1]);
+        assert!(rt.find("downloads-folder").is_none());
+        for key in ["choose", "browse-library", "manage-downloads"] {
+            let [x, y, w, h] = bounds(&rt, key);
+            assert!(x >= 0. && x + w <= size.0 && y + h <= size.1, "{key}");
+        }
+        tap(&mut rt, "manage-downloads");
+        assert!(rt.find("choose-downloads").is_some());
+        assert!(rt.find("start-archive").is_none() && rt.find("save-folder").is_none());
+        tap(&mut rt, "back-folders");
+        tap(&mut rt, "browse-library");
+        assert!(rt.state.page == Page::Library);
+        assert!(rt.state.lib.downloads.is_none() && !rt.state.lib.running);
+    }
+}
+
+#[test]
+fn download_changes_require_confirmation_and_use_the_whole_library_estimate() {
+    let mut state = State::default();
+    scenes::sample_library(&mut state);
+    state.browser.scope = browser::Scope::Local;
+    state.browser.filter();
+    state.navigate(Page::Downloads);
+    let mut rt = Runtime::new(state, ui::view, FULL, Env::default());
+    let dir = PathBuf::from("/home/player/Downloads/Funkbild");
+    keyboard_activate(&mut rt, "keep-originals");
+    assert!(rt.find("start-archive").is_none());
+    rt.update(|s, _| s.download_target = Some(dir.clone()));
+    rt.frame(0.);
+    assert!(labels(&rt).iter().any(|label| label == "2.16 GB"));
+    assert!(rt.find("start-archive").is_some() && rt.find("save-folder").is_none());
+    tap(&mut rt, "cancel-downloads");
+    assert!(rt.state.lib.downloads.is_none() && !rt.state.lib.archive());
+    assert!(rt.state.download_mode.is_none() && rt.state.download_target.is_none());
+    tap(&mut rt, "manage-downloads");
+    rt.update(|s, _| {
+        s.browser.rows = None;
+        s.download_target = Some(dir.clone());
+    });
+    tap(&mut rt, "keep-originals");
+    assert!(rt.find("start-archive").is_none());
+    tap(&mut rt, "on-demand");
+    tap(&mut rt, "save-folder");
+    assert_eq!(rt.state.lib.downloads.as_ref(), Some(&dir));
+    assert!(!rt.state.lib.archive());
+}
+
+#[test]
+fn download_estimate_stays_with_confirmation_in_short_windows() {
+    let (_, setup) = scenes::SCENES
+        .iter()
+        .find(|(name, _)| *name == "light-archive")
+        .unwrap();
+    for size in [MIN, (760., 500.), FULL] {
+        let mut state = State::default();
+        setup(&mut state);
+        let target = state.download_target.clone();
+        let mut rt = Runtime::new(state, ui::view, size, Env::default());
+        scroll_to(&mut rt, "start-archive");
+        let [_, y, _, h] = bounds(&rt, "download-size");
+        let [_, top, _, height] = bounds(&rt, "start-archive");
+        assert!(y >= bounds(&rt, "download-options")[1] && y + h <= top);
+        assert!(top + height <= size.1);
+        tap(&mut rt, "start-archive");
+        assert!(rt.state.lib.archive() && !rt.state.lib.running);
+        assert_eq!(rt.state.lib.downloads, target);
+    }
+}
+
+#[test]
 fn library_access_does_not_require_a_folder_or_start_downloads() {
     let mut state = State::default();
     sample(&mut state);
@@ -507,22 +601,28 @@ fn library_access_does_not_require_a_folder_or_start_downloads() {
     assert!(!rt.state.lib.has_folders());
     assert_eq!(rt.state.lib.downloads.as_ref(), Some(&dir));
     tap(&mut rt, "manage-downloads");
+    tap(&mut rt, "keep-originals");
+    assert!(!rt.state.lib.archive());
     tap(&mut rt, "start-archive");
     assert!(rt.state.lib.archive() && !rt.state.lib.running);
-    tap(&mut rt, "control");
+    tap(&mut rt, "connection");
+    tap(&mut rt, "sync-toggle");
     assert!(rt.state.lib.running);
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: Default::default(),
+    });
     tap(&mut rt, "browse-downloads");
     tap(&mut rt, "open-folder");
     assert_eq!(rt.take_path_requests()[0].path, dir);
     tap(&mut rt, "back-folders");
     tap(&mut rt, "manage-downloads");
+    tap(&mut rt, "on-demand");
+    assert!(rt.state.lib.archive());
     tap(&mut rt, "stop-archive");
     assert_eq!(rt.state.lib.library, Some(LibraryMode::OnDemand));
     assert!(!rt.state.lib.running);
-    tap(&mut rt, "connection");
-    tap(&mut rt, "disconnect-library");
-    assert!(rt.state.lib.library.is_none() && rt.state.lib.downloads.is_none());
-    assert!(rt.state.browser.rows.is_none());
+    assert_eq!(rt.state.lib.downloads.as_ref(), Some(&dir));
 }
 
 #[test]
@@ -630,6 +730,59 @@ fn watching_editing_and_saving_are_independent_while_paused() {
     assert!(!rt.state.lib.running && !rt.state.lib.archive());
     tap(&mut rt, "library-local");
     assert!(rt.find("open-original").is_some() && rt.find("save-original").is_none());
+}
+
+#[test]
+fn closing_tray_controls_only_dismisses_the_shared_window() {
+    for escape in [false, true] {
+        let mut app = App::new(AppSpec::new("Sync", FULL, State::default, ui::view)).keep_running();
+        let popup = app.shared_window(State::popup_spec());
+        let mut rt = app.headless_runtime(FULL, Env::default());
+        scenes::sample_library(&mut rt.state);
+        rt.state.popup = Some(popup);
+        rt.frame(0.);
+        rt.with_window("controls", |tray| {
+            tray.frame(0.);
+            if escape {
+                tray.key(rune::KeyEvent {
+                    key: rune::Key::Escape,
+                    mods: Default::default(),
+                });
+                tray.frame(1. / 60.);
+            } else {
+                tap(tray, "dismiss");
+            }
+        })
+        .unwrap();
+        assert!(rt.shared_window_keys().is_empty());
+        assert!(rt.state.popup.is_none());
+        assert!(!rt.window_closed() && rt.state.page == Page::Library);
+    }
+}
+
+#[test]
+fn tray_with_library_alone_only_shows_progress_during_a_transfer() {
+    let mut state = State::default();
+    scenes::sample_library(&mut state);
+    state.lib.remove(&state.lib.roots.first().unwrap().clone());
+    state.compact = true;
+    let mut rt = Runtime::new(state, ui::view, SMALL, Env::default());
+    rt.frame(0.);
+    assert!(rt.find("bar").is_none());
+    rt.update(|s, _| {
+        s.progress = Some(transfer::Progress {
+            path: "highlight.mp4".into(),
+            phase: transfer::Phase::Downloading(uuid::Uuid::nil()),
+            done: 50,
+            total: 100,
+            rate: 10.,
+        })
+    });
+    rt.frame(0.);
+    assert!(rt.find("download").is_some() && rt.find("control").is_none());
+    rt.update(|s, _| s.progress = None);
+    rt.frame(0.);
+    assert!(rt.find("bar").is_none());
 }
 
 #[test]
@@ -965,6 +1118,85 @@ fn bounds(rt: &Runtime<State>, key: &str) -> [f32; 4] {
 }
 
 #[test]
+fn idle_sync_lives_in_the_account_menu_at_every_window_size() {
+    for size in [MIN, (740., 500.), (1600., 820.)] {
+        let mut state = State::default();
+        sample(&mut state);
+        let mut rt = Runtime::new(state, ui::view, size, Env::default());
+        rt.frame(0.);
+        assert_eq!(bounds(&rt, "toolbar")[2], size.0);
+        let [profile, _, pw, _] = bounds(&rt, "connection");
+        assert!(profile + pw >= size.0 - 32.);
+        let [_, y, _, height] = bounds(&rt, "content");
+        assert!((y + height - size.1).abs() <= 1.);
+        assert!(rt.find("bar").is_none() && rt.find("sync-toggle").is_none());
+        tap(&mut rt, "connection");
+        tap(&mut rt, "sync-toggle");
+        assert!(!rt.state.lib.running);
+        assert!(rt.state.account_open && rt.find("bar").is_none());
+        keyboard_activate(&mut rt, "sync-toggle");
+        assert!(rt.state.lib.running);
+    }
+}
+
+#[test]
+fn transfer_bar_disappears_after_uploads_and_downloads() {
+    for (scene, transfer) in [("upload", "upload"), ("downloading", "download")] {
+        let mut state = State::default();
+        let (_, setup) = scenes::SCENES
+            .iter()
+            .find(|(name, _)| *name == scene)
+            .unwrap();
+        setup(&mut state);
+        let mut rt = Runtime::new(state, ui::view, FULL, Env::default());
+        rt.frame(0.);
+        assert!(rt.find("bar").is_some() && rt.find(transfer).is_some());
+        assert!(rt.find("control").is_none());
+        rt.update(|s, _| s.progress = None);
+        rt.frame(1. / 60.);
+        assert!(rt.find("bar").is_none());
+    }
+}
+
+#[test]
+fn library_search_lines_up_with_the_list_and_actions_with_the_preview() {
+    for size in [
+        MIN,
+        (680., 500.),
+        (760., 500.),
+        (1136., 748.),
+        (1600., 820.),
+    ] {
+        let mut state = State::default();
+        scenes::sample_library(&mut state);
+        // A shared clip also needs room for Copy link.
+        let first = &mut state.browser.rows.as_mut().unwrap()[0];
+        std::sync::Arc::make_mut(&mut first.source).clip.privacy = recent::Privacy::Unlisted;
+        let mut rt = Runtime::new(state, ui::view, size, Env::default());
+        rt.frame(0.);
+        let [x, top, w, _] = bounds(&rt, "library-search");
+        let [left, _, width, _] = bounds(&rt, "library-clip-0");
+        assert!(
+            (x - left).abs() <= 1. && (w - width).abs() <= 1.,
+            "{size:?}"
+        );
+        if size == MIN {
+            tap(&mut rt, "library-clip-0");
+        }
+        let [px, py, pw, _] = bounds(&rt, "watch");
+        if size != MIN {
+            assert!(px > x + w && (py - top).abs() <= 1., "{size:?}");
+        }
+        let [dx, dy, dw, dh] = bounds(&rt, "download-clip");
+        let [copy, _, cw, _] = bounds(&rt, "library-copy");
+        assert!(copy + cw < dx, "{size:?}");
+        let [_, cy, _, ch] = bounds(&rt, "content");
+        assert!((dx + dw - px - pw).abs() <= 1., "{size:?}");
+        assert!(dy + dh + 8. <= cy + ch, "{size:?}");
+    }
+}
+
+#[test]
 fn empty_clip_views_show_the_icon_above_the_title() {
     for (scene, size) in [
         ("no-clips", FULL),
@@ -1002,13 +1234,16 @@ fn library_consent_stacks_the_action_below_readable_text() {
         let [_, title, _, title_h] = bounds(&rt, "intro-title");
         let [x, y, w, h] = bounds(&rt, "intro-detail");
         let [_, button, _, button_h] = bounds(&rt, "connect-library");
-        let [_, bar, _, _] = bounds(&rt, "bar");
+        let [_, top, _, height] = bounds(&rt, "content");
         assert!(
             w >= 280. && (x + w / 2. - size.0 / 2.).abs() <= 1.,
             "{size:?} {x} {w}"
         );
         assert!(title >= ui::HEADER && title + title_h <= y, "{size:?}");
-        assert!(y + h < button && button + button_h <= bar, "{size:?}");
+        assert!(
+            y + h < button && button + button_h <= top + height,
+            "{size:?}"
+        );
     }
 }
 

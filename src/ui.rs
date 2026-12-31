@@ -23,7 +23,7 @@ use theme::Palette;
 
 /// Height of the header, which is also the macOS titlebar.
 pub const HEADER: f32 = 56.;
-/// The header, the page and the bar share one centered column.
+/// Single-column pages stay readable even on wide displays.
 const COLUMN: f32 = 1040.;
 const MARGIN: f32 = 28.;
 /// Below this width the header has no room to spell out failures.
@@ -43,28 +43,29 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let chrome = cx.chrome_insets();
     let margin = palette.margin();
-    let column = ((palette.viewport.0 - COLUMN) / 2.).max(0.);
-    // Clear the traffic lights where they sit on the header.
+    // Keep the titlebar anchored to the window, independently of page width.
     let lead = if chrome.height > 0. {
-        (chrome.leading + 12. - column).max(margin)
+        (chrome.leading + 12.).max(margin)
     } else {
         margin
     };
-    let first_run = s.first_run();
-    let compact_brand = !first_run && palette.viewport.0 - lead < 460.;
-    let header = row()
+    let first_run = !s.connected && s.lib.first_sign_in();
+    let available = palette.viewport.0 - lead - margin;
+    let compact_brand = !first_run && available < 440.;
+    let mut header = row()
         .key("toolbar")
         .w_full()
-        .max_w(COLUMN)
         .h(HEADER)
         .pl(lead)
         .pr(margin)
-        .center_y()
-        .child(if compact_brand {
+        .center_y();
+    if first_run || available >= 300. {
+        header = header.child(if compact_brand {
             palette.mark(26.)
         } else {
             palette.logo(26.)
         });
+    }
     let band = |header: El| {
         let band = col().w_full().items_center().child(header);
         if chrome.height > 0. {
@@ -95,17 +96,6 @@ fn place(p: &Path) -> String {
             Some(Path::new("~").join(rest).display().to_string())
         })
         .unwrap_or_else(|| p.display().to_string())
-}
-
-impl State {
-    /// Nothing works before the first sign-in, so it gets the whole window.
-    fn first_run(&self) -> bool {
-        !self.connected
-            && !self.lib.signed_in
-            && self.lib.instance.is_empty()
-            && self.lib.roots.is_empty()
-            && self.lib.downloads.is_none()
-    }
 }
 
 impl Palette {
@@ -223,7 +213,11 @@ impl Palette {
             .grow(1.)
             .min_h(0.)
             .w_full()
-            .max_w(COLUMN)
+            .max_w(if s.page == Page::Library && s.lib.library.is_some() {
+                1440.
+            } else {
+                COLUMN
+            })
             .px(self.margin())
             .pt(if self.viewport.1 < 440. { 14. } else { 20. })
             .gap(12.)

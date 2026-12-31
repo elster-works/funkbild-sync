@@ -34,6 +34,7 @@ const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
+    /// Only for restoring existing upload-only sessions.
     Upload,
     Library,
 }
@@ -41,10 +42,6 @@ pub enum Access {
 impl Access {
     pub fn for_library(enabled: bool) -> Self {
         if enabled { Self::Library } else { Self::Upload }
-    }
-
-    pub fn for_sign_in(server: &str, lib: &crate::library::Library) -> Self {
-        Self::for_library(lib.library.is_some() && origin(server).is_ok_and(|s| s == lib.instance))
     }
 
     pub(super) fn permissions(self) -> &'static [&'static str] {
@@ -62,7 +59,8 @@ impl Access {
                     && expected.iter().all(|p| granted.iter().any(|g| g == p))
             }),
             match self {
-                Self::Upload => "Reconnect to Funkbild to grant draft-only access.",
+                Self::Upload =>
+                    "The saved draft-only session has different permissions. Sign in again.",
                 Self::Library => "Approve only read access and private draft uploads for Library.",
             }
         );
@@ -263,21 +261,28 @@ impl Api {
             .delete_credential()?;
         result
     }
+    /// Reconnecting an existing Library keeps its account and download settings.
+    /// A different server gets a new on-demand Library.
+    pub fn library_account<'a>(server: &str, lib: &'a crate::library::Library) -> Option<&'a str> {
+        (lib.library.is_some() && origin(server).is_ok_and(|s| s == lib.instance))
+            .then_some(lib.account.as_str())
+    }
+
     pub fn login(
         server: &str,
-        access: Access,
         expected_account: Option<&str>,
         cancel: impl Fn() -> bool,
         progress: impl Fn(SignIn),
     ) -> Result<(Self, Account)> {
-        let (api, account) = Self::authorize(server, access, cancel, progress, |url| {
+        let (api, account) = Self::authorize(server, cancel, progress, |url| {
             webbrowser::open(url.as_str()).context("Cannot open the system browser")
         })?;
         if expected_account.is_some_and(|id| id != account.id) {
             let _ = api.revoke();
             bail!("Approve with the same Funkbild account to keep your sync folders.");
         }
-        if let Err(e) = access
+        if let Err(e) = api
+            .access
             .entry(&api.origin, &account.id)
             .and_then(|store| Ok(store.set_password(&api.token)?))
         {
@@ -288,11 +293,11 @@ impl Api {
     }
     pub(super) fn authorize(
         server: &str,
-        access: Access,
         cancel: impl Fn() -> bool,
         progress: impl Fn(SignIn),
         open: impl FnOnce(&Url) -> Result<()>,
     ) -> Result<(Self, Account)> {
+        let access = Access::Library;
         let origin = origin(server)?;
         let client = client()?;
         discover(&client, &origin)?;
@@ -386,26 +391,20 @@ mod tests {
     use tiny_http::Response;
 
     #[test]
-    fn saved_read_access_only_applies_to_the_same_server() {
-        let server = "https://clips.example";
+    fn only_reuse_the_library_account_on_the_same_server() {
         let mut lib = crate::library::Library {
-            instance: server.into(),
+            account: "player".into(),
+            instance: "https://clips.example".into(),
             ..Default::default()
         };
-        assert_eq!(Access::for_sign_in(server, &lib), Access::Upload);
-        lib.library = Some(crate::LibraryMode::OnDemand);
+        assert_eq!(Api::library_account("clips.example", &lib), None);
+        lib.connect_library();
         assert_eq!(
-            Access::for_sign_in(" https://clips.example/ ", &lib),
-            Access::Library
+            Api::library_account(" https://clips.example/ ", &lib),
+            Some("player")
         );
-        assert_eq!(
-            Access::for_sign_in("https://other.example", &lib),
-            Access::Upload
-        );
-        assert_eq!(
-            Access::for_sign_in("https://clips.example:8443", &lib),
-            Access::Upload
-        );
+        assert_eq!(Api::library_account("other.example", &lib), None);
+        assert_eq!(Api::library_account("clips.example:8443", &lib), None);
     }
 
     #[test]
@@ -525,7 +524,6 @@ mod tests {
         let server = std::thread::spawn(move || serve_discovery(&fixture, true));
         let result = Api::authorize(
             &api.origin,
-            Access::Upload,
             || false,
             |_| {},
             |_| panic!("unexpected browser"),
@@ -542,7 +540,7 @@ mod tests {
             let req = request(&fixture);
             assert_eq!(req.url(), "/api/v1/auth/device/token");
             let token = "b".repeat(43);
-            let body = json!({"sessionToken":token, "permissions":[DRAFT_PERMISSION,"clips:read"],
+            let body = json!({"sessionToken":token, "permissions":[DRAFT_PERMISSION,READ_PERMISSION,"clips:delete"],
                 "expiresAt":"2099-01-01T00:00:00Z"});
             req.respond(Response::from_string(body.to_string()))
                 .unwrap();
@@ -558,11 +556,11 @@ mod tests {
         let start = Instant::now();
         let result = Api::authorize(
             &api.origin,
-            Access::Upload,
             || start.elapsed() > Duration::from_secs(5),
             |_| {},
             |url| {
                 let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
+                assert_eq!(params["scope"], "clips:read clips:upload_draft");
                 let mut callback = Url::parse(&params["redirect_uri"])?;
                 callback
                     .query_pairs_mut()
@@ -572,7 +570,7 @@ mod tests {
                 Ok(())
             },
         );
-        assert!(result.err().unwrap().to_string().contains("draft-only"));
+        assert!(result.err().unwrap().to_string().contains("read access"));
         server.join().unwrap();
     }
 

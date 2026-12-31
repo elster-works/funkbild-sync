@@ -312,16 +312,8 @@ impl Palette {
     }
 
     /// `quiet` dims a switch whose folder is paused. The choice still stands.
-    pub(super) fn switch(
-        &self,
-        key: String,
-        label: String,
-        on: bool,
-        quiet: bool,
-        press: impl Fn(&mut State) + 'static,
-    ) -> El {
-        let track = el()
-            .size(36., 20.)
+    pub(super) fn switch_track(&self, on: bool, quiet: bool) -> El {
+        el().size(36., 20.)
             .radius(10.)
             .fill(match (on, quiet) {
                 (true, false) => self.fg,
@@ -333,7 +325,17 @@ impl Palette {
                     .radius(8.)
                     .fill(if on { self.on_ink } else { self.thumb })
                     .absolute(if on { 18. } else { 2. }, 2.),
-            );
+            )
+    }
+
+    pub(super) fn switch(
+        &self,
+        key: String,
+        label: String,
+        on: bool,
+        quiet: bool,
+        press: impl Fn(&mut State) + 'static,
+    ) -> El {
         el().key(key)
             .role("switch")
             .label(label)
@@ -344,7 +346,7 @@ impl Palette {
             .center()
             .radius(8.)
             .on_press(press)
-            .child(track)
+            .child(self.switch_track(on, quiet))
     }
 
     pub(super) fn field(

@@ -46,7 +46,7 @@ impl Palette {
     }
 
     pub(super) fn folders(&self, s: &State) -> El {
-        if s.lib.roots.is_empty() && s.lib.library.is_none() {
+        if s.lib.roots.is_empty() && s.lib.downloads.is_none() {
             return self.no_folders(s);
         }
         let mut list = scroll_list("tree").gap(24.).pb(24.);
@@ -156,6 +156,9 @@ impl Palette {
 
     /// Says what the Upload switches do, in terms of what they're set to.
     fn coverage(&self, s: &State) -> String {
+        if s.connected && !s.lib.running && s.lib.has_active_folder() {
+            return "Automatic sync is off. Turn it on in the account menu.".into();
+        }
         let dirs = || {
             s.folders
                 .keys()
@@ -175,29 +178,31 @@ impl Palette {
     }
 
     fn no_folders(&self, s: &State) -> El {
-        let mut choices = if self.viewport.0 < 420. {
-            col().w_full().max_w(240.).gap(8.)
-        } else {
-            row().gap(8.)
-        }
-        .child(self.button(
-            "choose",
-            "Choose recording folder",
-            ButtonStyle::Primary,
-            choose,
-        ));
+        let mut choices = col().items_center().gap(6.).child(
+            self.button(
+                "choose",
+                "Choose recording folder",
+                ButtonStyle::Primary,
+                choose,
+            )
+            .h(36.),
+        );
         if s.connected {
-            choices = choices.child(self.button(
+            let mut links = row().center_y().gap(4.).child(self.button(
                 "browse-library",
-                "Browse my clips",
-                ButtonStyle::Secondary,
+                "Browse Library",
+                ButtonStyle::Quiet,
                 |s, _| s.navigate(crate::Page::Library),
             ));
+            if s.lib.library.is_some() {
+                links = links.child(self.manage_downloads());
+            }
+            choices = choices.child(links);
         }
         self.introduction(
             &RECORDINGS,
             "Where do you save recordings?",
-            "You choose which folders upload new recordings as private drafts. Older files stay on this computer.",
+            "Choose which folders upload new recordings as private drafts. Existing recordings stay local.",
             Some(choices),
         )
     }

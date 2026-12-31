@@ -152,6 +152,15 @@ fn read_roots<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet<PathBuf
 }
 
 impl Library {
+    pub fn first_sign_in(&self) -> bool {
+        !self.signed_in
+            && self.instance.is_empty()
+            && self.account.is_empty()
+            && self.roots.is_empty()
+            && self.library.is_none()
+            && self.downloads.is_none()
+    }
+
     // Keep the server, account, folder rules and checkpoints for a later sign-in.
     pub fn end_session(&mut self) {
         self.signed_in = false;
@@ -312,6 +321,11 @@ impl Library {
     }
     pub fn archive(&self) -> bool {
         self.library == Some(LibraryMode::KeepOriginals) && self.downloads.is_some()
+    }
+
+    pub fn connect_library(&mut self) {
+        // A new grant is on demand. A reconnect keeps the existing archive choice.
+        self.library.get_or_insert(LibraryMode::OnDemand);
     }
 
     pub fn disconnect_library(&mut self) {
@@ -546,6 +560,31 @@ impl Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_library_approval_survives_restart_without_enabling_downloads() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("library.json");
+        let mut lib = Library::default();
+        assert!(lib.first_sign_in());
+        lib.connect_library();
+        lib.account = "owner".into();
+        lib.instance = "https://clips.example".into();
+        lib.signed_in = true;
+        lib.save(&path)?;
+        let mut saved = Library::load(&path)?;
+        assert!(!saved.first_sign_in());
+        assert_eq!(saved.library, Some(LibraryMode::OnDemand));
+        assert!(saved.downloads.is_none() && !saved.archive() && !saved.running);
+        saved.library = Some(LibraryMode::KeepOriginals);
+        saved.downloads = Some(tmp.path().to_owned());
+        saved.end_session();
+        saved.connect_library();
+        assert!(saved.archive());
+        saved.disconnect_library();
+        assert!(!saved.first_sign_in());
+        Ok(())
+    }
 
     #[test]
     fn migrate_only_existing_downloaders_and_preserve_explicit_on_demand() -> Result<()> {

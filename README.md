@@ -22,14 +22,14 @@
   </picture>
 </p>
 
-Funkbild Sync is still early. You need a self-hosted [Funkbild](https://github.com/elster-works/funkbild) server and permission to upload drafts. If you haven't set up a recorder yet, start with [Funkbild's recording guide](https://github.com/elster-works/funkbild/blob/main/docs/recording.md).
+Funkbild Sync is still early. You need a self-hosted [Funkbild](https://github.com/elster-works/funkbild) server and permission to read clips and upload drafts. If you haven't set up a recorder yet, start with [Funkbild's recording guide](https://github.com/elster-works/funkbild/blob/main/docs/recording.md).
 
 > [!IMPORTANT]
 > Run a server built from Funkbild's `main` branch. Releases up to `v1.0.0-rc.3` still identify themselves as Alloy, and Sync refuses to sign in to them.
 
-Pick your recording folders and flip on the games you want uploaded. Every folder starts off and only watches for new MP4s, so Desktop clips stay local and older recordings stay put until you upload them yourself. Drafts stay private until you share them in Funkbild, and SHA-256 hashing keeps renamed files from uploading twice.
+Pick your recording folders, enable uploads for the games you want, then turn on **Automatic sync** in the account menu. Every folder starts off and only watches for new MP4s, so Desktop clips stay local and older recordings stay put until you upload them yourself. Drafts stay private until you share them in Funkbild, and SHA-256 hashing keeps renamed files from uploading twice.
 
-Open **Library** and choose **Connect your library** to browse the clips on your server from any computer. Watch or retrim them in Funkbild, save individual MP4s, or choose **Keep originals** under **Folders → Manage downloads** for an offline collection. Browsing needs no recording or download folder.
+Choose **Sign in with Library** to approve draft uploads and clip browsing together. Open **Library** to browse clips from all your devices. Watch or retrim them in Funkbild, save individual MP4s, or choose **Keep originals** under **Folders → Manage downloads** for an offline collection. Browsing needs no recording or download folder.
 
 Sync never modifies or deletes your recordings. Deleting a clip in Funkbild leaves the local file alone, and deleting a local file leaves Funkbild alone.
 

@@ -11,7 +11,7 @@ Developer and agent guide for `funkbild-sync`, a Rust 2024 desktop app built wit
 ## Non-Negotiable Invariants
 
 - `#![forbid(unsafe_code)]` is enforced at crate root ([src/main.rs](src/main.rs)).
-- **Scoped device access.** Upload-only sign-in requests exactly `clips:upload_draft`. Only an explicit opt-in to Library may add `clips:read`. Connecting Library never enables automatic downloads. Require the exact set for the selected mode at exchange and on device token inspection. Never request publishing or deletion permissions.
+- **Scoped device access.** **Sign in with Library** requests exactly `clips:upload_draft` and `clips:read`. Require both at exchange and on device token inspection. Restore legacy upload-only credentials only with exactly `clips:upload_draft` until the user approves Library access. Connecting Library never enables automatic downloads. Never request publishing or deletion permissions.
 - **Non-destructive files.** Never delete, rename, or modify user recordings. Keep deletions independent in both directions. Restore and Re-upload are explicit actions. Downloads must stay outside recording roots and never overwrite an existing file.
 - **Manual re-upload safety:** While a manual re-upload is in flight, keep the existing deletion marker in `library.json` until completion so a failed manual attempt never becomes an automatic upload ([src/worker.rs](src/worker.rs)).
 - **Existing recordings are opt-in.** Turning a folder on records what's already there as `skipped`, so only new recordings upload on their own. Never clear a skip or add to `requested` without an explicit action ([src/library.rs](src/library.rs)).
@@ -48,7 +48,7 @@ Build conventions:
 | --- | --- |
 | [src/main.rs](src/main.rs) | Entry point, `State`, appearance persistence, font setup, and tray wiring (`--tray`). |
 | [src/ui.rs](src/ui.rs) | Main window, header, and compact tray composition. Screen modules live in [src/ui/](src/ui/). |
-| [src/ui/bar.rs](src/ui/bar.rs) | Bottom bar with play/pause, sync status and the running transfer, in the window and the tray. |
+| [src/ui/bar.rs](src/ui/bar.rs) | Transfer progress and sign-in recovery in the window. The tray also shows sync status and play/pause controls. The main sync switch lives in [account.rs](src/ui/account.rs). |
 | [src/ui/brand.rs](src/ui/brand.rs) | Logo from the synced mark and wordmark token, and the halftone behind sign-in and missing thumbnails. |
 | [src/ui/primitives.rs](src/ui/primitives.rs) | Shared controls and layout helpers. [theme.rs](src/ui/theme.rs) holds the light and dark palettes from Funkbild's `web/src/styles/globals.css` and [icons.rs](src/ui/icons.rs) contains SVG glyphs. |
 | [src/ui/activity.rs](src/ui/activity.rs) | Activity page with tabs, search and row actions, and the failure count in the tray. |
@@ -124,7 +124,7 @@ python3 scripts/sync-brand.py --update
 ### Test Suites
 
 - **Unit & UI Runtime tests (`cargo test --locked -j 1`):** Covers library scanning/rules, multipart resume & API client behavior, preview frame filtering, file indexing, game ranking, metadata scheduling, and headless `rune::Runtime` pointer/keyboard interaction flows.
-- **Funkbild server integration ([tests/server.sh](tests/server.sh)):** Expects a sibling Funkbild checkout at `../funkbild` (or pass its path as `$1`). Compiles the Rust test binary with `--no-run`, injects [tests/sync_test.go](tests/sync_test.go) and [tests/device_test.go](tests/device_test.go) into Funkbild using `go test -overlay` (leaving Funkbild's tree unmodified), and runs inside Funkbild's Nix dev shell against disposable test databases. That shell is Linux only, so on macOS the script gets Go from nixpkgs and starts a throwaway Postgres. It fails if Funkbild skipped the tests. Executes the `#[ignore]` Rust tests `api::tests::device_fixture` and `api::tests::server_fixture` to verify V1 discovery, PKCE consent in both modes, rejection of partial grants, token revocation, storage reservations, quota changes during finalization, MP4 upload with FFmpeg preview, private unpublished drafts, owner listing and byte-for-byte poster, cut and original downloads on a second device, conditional metadata reads, `404` deletion handling, and explicit re-upload.
+- **Funkbild server integration ([tests/server.sh](tests/server.sh)):** Expects a sibling Funkbild checkout at `../funkbild` (or pass its path as `$1`). Compiles the Rust test binary with `--no-run`, injects [tests/sync_test.go](tests/sync_test.go) and [tests/device_test.go](tests/device_test.go) into Funkbild using `go test -overlay` (leaving Funkbild's tree unmodified), and runs inside Funkbild's Nix dev shell against disposable test databases. That shell is Linux only, so on macOS the script gets Go from nixpkgs and starts a throwaway Postgres. It fails if Funkbild skipped the tests. Executes the `#[ignore]` Rust tests `api::tests::device_fixture` and `api::tests::server_fixture` to verify V1 discovery, PKCE consent for Library and private draft uploads, rejection of partial grants, token revocation, storage reservations, quota changes during finalization, MP4 upload with FFmpeg preview, private unpublished drafts, owner listing and byte-for-byte poster, cut and original downloads on a second device, conditional metadata reads, `404` deletion handling, and explicit re-upload.
 - **Headless render scripts ([tests/render.sh](tests/render.sh)):** Builds the debug binary, defaults `VK_DRIVER_FILES` to `$LAVAPIPE_ICD` on Linux, and renders four scenes at a time. It makes multi-frame strips for scripted interactions (`tests/welcome.json`, `tests/navigation.json`, `tests/folder-controls.json`, `tests/manage.json`, `tests/appearance.json`, `tests/activity.json`, `tests/browse.json`). Intermediate frames are rendered explicitly because focus changes can trigger effects absent on frame 0. The script also captures Library and download settings, missing copies, download progress, sign-in, paused folders, game search, error banners and account menus at the minimum window size and checks the compact tray.
 
 ## Visual Debugging with Rune Scenes
@@ -143,10 +143,10 @@ target/debug/funkbild-sync --scene connect --snap /tmp/connection.png
 To drive the real app from a script, start a debug build with `RUNE_INSPECT_SOCKET=app.sock` and send it JSON-RPC lines such as `{"jsonrpc":"2.0","id":1,"method":"snap","params":{"path":"/tmp/live.png"}}`. Set `HOME` to an empty folder to keep it away from your own library.
 
 Available `--scene` names:
-- Main views: `folders`, `files`, `recent`, `no-clips`, `single`, `no-folders`, `removing`, `paused`, `sync-off`, `upload-all`
+- Main views: `folders`, `files`, `recent`, `no-clips`, `single`, `no-folders`, `light-no-folders`, `removing`, `paused`, `sync-off`, `upload-all`
 - Activity: `activity`, `light-activity`, `activity-failed`, `activity-search`, `no-activity`, `failed`, `failed-tray`
 - Error states include `error`, `error-tray`, and `sign-in-error`.
-- Library and download scenes include `connect-library`, `empty-library`, `library`, `light-library`, `library-detail`, `save-clip`, `library-error`, `archive`, `reconnect-library`, `downloads`, `light-downloads`, `restore`, `downloading`, `downloading-tray`
+- Library and download scenes include `connect-library`, `empty-library`, `library`, `light-library`, `library-detail`, `save-clip`, `library-error`, `archive`, `light-archive`, `download-setup`, `download-settings`, `reconnect-library`, `downloads`, `light-downloads`, `restore`, `downloading`, `downloading-tray`
 - Transfers & search: `upload`, `upload-tray`, `upload-history`, `finished-tray`, `game-search`
 - Tray & account: `tray`, `recent-tray`, `no-clips-tray`, `connect`, `reconnect`, `reconnect-tray`, `waiting`, `waiting-tray`, `connected`, `library-account`, `quota`, `unlimited`
 - Light theme: `light`, `light-recent`, `light-tray`, `light-connect`, `light-account`

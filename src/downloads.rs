@@ -53,7 +53,7 @@ impl Incoming {
     }
 
     /// Keep the catalogue current even while paused. Only automatic
-    /// downloads depend on the archive setting and the play button.
+    /// downloads depend on the archive setting and automatic sync.
     pub fn plan(
         &mut self,
         api: &Api,

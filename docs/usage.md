@@ -5,15 +5,12 @@
 ## Connect to Funkbild
 
 1. Enter your server's public address, such as `clips.example.org`. Sync connects over HTTPS. For a server on this computer, type the full address, such as `http://localhost:2552`.
-2. Click Continue in browser. Sync checks that the server supports Funkbild API V1 and has finished setup. Review the permissions in your browser and approve Funkbild Sync.
-3. Click your profile picture or initials in the top right to check storage, change appearance, or sign out. **Open web app in browser** opens the Funkbild instance shown under it. You can revoke access in the web app's security settings.
+2. Click **Sign in with Library**. Approve both reading clips and uploading private drafts in your browser. You can browse immediately, even without a recording or download folder.
+3. Click your profile picture or initials in the top right to check storage, manage automatic sync, change appearance, or sign out. **Open web app in browser** opens the Funkbild instance shown under it. You can revoke access in the web app's security settings.
 
-<img src="images/account.png" width="720" alt="The account menu shows Alex Walker, @player, storage usage, and the web app at funkbild.example." />
+<img src="images/account.png" width="720" alt="The account menu shows storage usage, the web app at funkbild.example and the Automatic sync switch." />
 
-| Mode | Permissions you approve | What Sync can do |
-| --- | --- | --- |
-| Upload only (default) | `clips:upload_draft` | Send recordings as private drafts and check their status. |
-| Library | `clips:upload_draft` and `clips:read` | Also browse your clips and save MP4s on this computer. |
+Sync requests exactly `clips:read` and `clips:upload_draft`. If you deselect either permission, sign-in stops. Automatic downloads stay off until you choose **Keep originals**.
 
 Sync signs in with PKCE and stores its token in Windows Credential Manager, the macOS Keychain, or your Linux Secret Service keyring. It verifies the exact permissions on sign-in and on every session restore, and never asks to publish or delete clips.
 
@@ -26,19 +23,19 @@ Funkbild Sync is a separate app. It doesn't read Alloy Sync's folders, upload hi
 1. Open Folders and choose a recording directory. Use Add folder to track more directories. Recording roots cannot overlap.
 2. Turn on the folders you want to upload. New folders start off, and each Upload switch covers new MP4s directly inside that folder. Enabling `ShadowPlay/Apex Legends` leaves `ShadowPlay/Desktop` alone.
 3. Click Choose game to search Funkbild and SteamGridDB. Picking a SteamGridDB result adds it to the server's catalogue. Changing the game only applies to future uploads, leaving existing clips and filenames alone.
-4. Press the play button in the bottom bar. Sync scans every 10 seconds, skipping dotfiles, symlinks, and empty files, and queues a recording once its size and modification time stay unchanged across two scans.
+4. Open the account menu in the top right and turn on **Automatic sync**. The switch appears once a folder is ready to sync. Sync scans every 10 seconds, skipping dotfiles, symlinks, and empty files, and queues a recording once its size and modification time stay unchanged across two scans.
 
 Recordings that were already in a folder when you turned it on stay where they are. To send them, open the folder and click Upload next to one or Upload all above the list. This works for folders that are off and while sync is paused. Sync sends the newest recordings first, so what you just recorded doesn't wait behind older footage.
 
 Uploads arrive as private drafts visible only to you and your instance admins. Change visibility in Funkbild when you want to share one.
 
-**Pause** next to a recording folder stops automatic uploads for that folder and its subfolders. The pause button in the bottom bar stops automatic uploads and downloads across the whole app. You can still upload, download, restore and re-upload individual clips while paused.
+**Pause** next to a recording folder stops automatic uploads for that folder and its subfolders. To pause automatic uploads and downloads across the whole app, turn off **Automatic sync** in the account menu or click pause in the tray. You can still upload, download, restore and re-upload individual clips while paused.
 
 To stop tracking a recording folder, click Remove and confirm. That clears its folder settings while leaving your recordings, uploaded clips, and upload history intact.
 
 ## Follow your transfers
 
-Activity lists every recording Sync has moved, will move, or couldn't move. Search by name, clip title, or folder, or filter to what's in progress, failed, or done. Click a recording to play it, or click its status to open the clip on Funkbild.
+During an upload or download, progress appears at the bottom of the window. Activity lists every recording Sync has moved, will move, or couldn't move. Search by name, clip title, or folder, or filter to what's in progress, failed, or done. Click a recording to play it, or click its status to open the clip on Funkbild.
 
 | Status | What you can do |
 | --- | --- |
@@ -53,11 +50,11 @@ Copy link appears next to published and unlisted clips here, in Library, and in 
 
 ## Library
 
-1. Open **Library**. With upload-only access, you can still see the last 20 clips synced on this computer.
-2. Click [**Connect your library**](images/connect-library.png) and approve read access and draft uploads for the same account in your browser. Cancelling leaves your current access in place.
-3. Search by title or game. **All clips** includes private drafts and clips from other devices. **Local originals** shows clips Sync can match to files on this computer. **Missing** lists previously paired originals you can restore.
+Open **Library** and search by title or game. **All clips** includes private drafts and clips from other devices. **Local originals** shows clips Sync can match to files on this computer. **Missing** lists previously paired originals you can restore.
 
-No folders are needed to browse. Sync fetches clip details and thumbnails without automatically saving videos. Select a clip and choose **Watch on Funkbild** to stream the current cut, or **Edit in Funkbild** to open the editor and change the trim. Both open your browser, where you may need to sign in. The editor uses your browser account. Sync never asks for edit permissions.
+If you're still signed in with an older upload-only session, Library shows the last 20 clips synced on this computer. Choose [**Connect your library**](images/connect-library.png) and approve both permissions for the same account. Cancelling leaves your current access in place.
+
+No folders are needed to browse. Sync fetches clip details and thumbnails without automatically saving videos. Select a clip and click its preview to stream the current cut, or **Edit in Funkbild** to open the editor and change the trim. Both open your browser, where you may need to sign in. The editor uses your browser account. Sync never asks for edit permissions.
 
 <img src="images/library.png" width="900" alt="Library with a private clip selected and actions to watch, edit or download it." />
 
@@ -69,9 +66,13 @@ The first time you save a file, choose a writable destination outside all record
 
 ### Keep originals automatically
 
-Under **Folders → Manage downloads**, choose a folder and review the number and size of the available originals. **Keep originals** downloads all ready MP4 originals that this computer has never synced, including private clips, then picks up new ones. Press play if sync is paused. Previously removed originals stay missing until you restore them.
+In **Folders → Manage downloads**, choose a destination. To save files only when you request them, leave **Only clips I choose** selected and click **Save folder**.
 
-If you used two-way sync before upgrading, Sync keeps your existing download folder and automatic downloads. **Stop automatic downloads** keeps Library connected and leaves your files intact. To drop read access, choose **Switch to uploads only** in the account menu and approve the change in your browser. Signing out disconnects Library on this device.
+For automatic downloads, select **Keep originals**. Review the number of originals and their total size, then click **Keep originals** to confirm. Back and Cancel discard unsaved changes. If sync is paused, turn on **Automatic sync** in the account menu.
+
+Sync downloads all ready MP4 originals this computer has never synced, including private drafts, then picks up new ones. Previously removed originals stay missing until you restore them. If you used two-way sync before upgrading, Sync keeps your existing download folder and automatic downloads.
+
+To stop, select **Only clips I choose** and click **Stop automatic downloads**. Your saved files stay in place and Library stays connected. Signing out disconnects Library on this device.
 
 ## Browse recordings
 
@@ -96,7 +97,7 @@ No longer on Funkbild means someone deleted the clip or your account lost access
 
 ## Tray and appearance
 
-Closing the main window keeps Sync running in the tray, or in the menu bar on macOS. On Linux this requires a tray host. Click the icon or use its context menu for compact controls, and press `Escape` or click the icon again to close them. On macOS the Dock icon shows only while the main window is open; elsewhere placement depends on your desktop.
+Closing the main window keeps Sync running in the tray, or in the menu bar on macOS. On Linux this requires a tray host. Click the icon or use its context menu for compact controls. Click **Close**, press `Escape` or click the icon again to dismiss the popup. Use **Open Funkbild Sync** to bring up the main window. On macOS the Dock icon shows only while the main window is open.
 
 Sync follows the desktop theme by default. Open the account menu and pick System, Light, or Dark under **Appearance** for both windows.
 
@@ -104,7 +105,7 @@ Sync follows the desktop theme by default. Open the account menu and pick System
 
 ### Sync asks me to sign in again
 
-If Funkbild stops accepting a saved session, Sync pauses transfers. Click Sign in again in the bottom bar or tray, or choose Sign in for uploads only in the account menu to drop read access. Use the same account and press play after approval. Temporary network errors retry on their own.
+If Funkbild stops accepting a saved session, Sync pauses transfers. Click **Sign in again** in the bottom bar or tray. Use the same account and turn **Automatic sync** back on after approval. Temporary network errors retry on their own.
 
 ### A transfer stopped
 

@@ -52,7 +52,9 @@ struct State {
     file_page: usize,
     reuploads: BTreeSet<String>,
     pending_saves: BTreeMap<String, api::Media>,
+    // Uncommitted choices on the Downloads page.
     download_target: Option<PathBuf>,
+    download_mode: Option<LibraryMode>,
     browser: browser::Browser,
     posters: Option<browser::Posters>,
     previews: Option<files::Previews>,
@@ -141,13 +143,8 @@ impl State {
                     self.folders.retain(|dir, _| !dir.starts_with(&p));
                 }
                 Command::Running(on) => self.lib.running = on,
-                Command::Library(enabled) => {
-                    if enabled {
-                        self.lib.library = Some(LibraryMode::OnDemand);
-                    } else {
-                        self.lib.disconnect_library();
-                        self.clear_browser();
-                    }
+                Command::ConnectLibrary => {
+                    self.lib.connect_library();
                     self.sign_in = None;
                 }
                 Command::Downloads(folder, archive) => {
@@ -158,7 +155,6 @@ impl State {
                         LibraryMode::OnDemand
                     });
                     self.lib.stop_if_empty();
-                    self.download_target = None;
                     self.sign_in = None;
                     self.navigate(Page::Folders);
                 }
@@ -185,6 +181,41 @@ impl State {
                 recent::LIMIT
             })
     }
+    fn popup_spec() -> rune::SharedWindowSpec<Self> {
+        let options = rune::WindowOptions::default()
+            .borderless(true)
+            .always_on_top(true)
+            .resizable(false)
+            .min_size(SMALL)
+            .max_size(SMALL)
+            .transparent(cfg!(target_os = "macos"))
+            // Take keyboard input without activating the main window behind the popup.
+            .macos(|window| {
+                window
+                    .nonactivating_panel(true)
+                    .shadow(true)
+                    .corner_radius(12.)
+            });
+        rune::SharedWindowSpec::new("controls", "Funkbild Sync controls", SMALL, ui::compact)
+            .options(options)
+            // Focus may move to another surface while the primary window hides.
+            // Keep compact mode open until an explicit dismissal.
+            .on_key(|_, event, tx| {
+                if event.key == rune::Key::Escape {
+                    tx.close_window();
+                    return true;
+                }
+                false
+            })
+            .on_close(|s, _| s.popup = None)
+            .on_open_failed(|s, why, _| {
+                s.error = format!("Cannot open tray controls. {why}");
+                if let Some(app) = &s.app {
+                    app.open()
+                }
+            })
+    }
+
     fn show_popup(&mut self, token: Option<String>) {
         let Some(app) = &self.app else {
             self.compact = true;
@@ -197,35 +228,7 @@ impl State {
         if let Some(monitor) = &self.monitor {
             monitor.open(self.recent_rows(true).map(|(_, r)| r.remote.id.clone()));
         }
-        let options = rune::WindowOptions::default()
-            .borderless(true)
-            .always_on_top(true)
-            .resizable(false)
-            .min_size(SMALL)
-            .max_size(SMALL)
-            // Rounded like the system's own menu bar popovers. Other desktops keep a plain window.
-            .transparent(cfg!(target_os = "macos"))
-            .macos(|window| window.shadow(true).corner_radius(12.));
-        let spec =
-            rune::SharedWindowSpec::new("controls", "Funkbild Sync controls", SMALL, ui::compact)
-                .options(options)
-                // Focus may move to another surface while the primary window hides.
-                // Keep compact mode open until an explicit dismissal.
-                .on_key(|_, event, tx| {
-                    if event.key == rune::Key::Escape {
-                        tx.close_window();
-                        return true;
-                    }
-                    false
-                })
-                .on_close(|s, _| s.popup = None)
-                .on_open_failed(|s, why, _| {
-                    s.error = format!("Cannot open tray controls. {why}");
-                    if let Some(app) = &s.app {
-                        app.open()
-                    }
-                });
-        let window = app.open_shared_window(spec);
+        let window = app.open_shared_window(Self::popup_spec());
         window.place(
             rune::DisplayTarget::UnderPointer,
             rune::OverlayPlacement::AtPointer {
@@ -255,6 +258,7 @@ impl State {
         self.removing = None;
         self.uploading_all = false;
         self.download_target = None;
+        self.download_mode = None;
         self.browser.saving = None;
         self.page = page;
         self.browse(None, 0);

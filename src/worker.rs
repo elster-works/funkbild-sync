@@ -21,8 +21,8 @@ use std::{
 };
 
 pub enum Command {
-    Connect(String, Access),
-    Library(bool),
+    Connect(String),
+    ConnectLibrary,
     Downloads(PathBuf, bool),
     Disconnect,
     Root(PathBuf),
@@ -229,7 +229,7 @@ fn run(
                     cmd,
                     Command::Connect(..)
                         | Command::Downloads(..)
-                        | Command::Library(_)
+                        | Command::ConnectLibrary
                         | Command::Running(true)
                         | Command::Stop(_)
                 ) {
@@ -241,23 +241,17 @@ fn run(
                         | Command::Remove(_)
                         | Command::Root(_)
                         | Command::Downloads(..)
-                        | Command::Library(_)
+                        | Command::ConnectLibrary
                 );
                 let result = (|| -> Result<()> {
                     match cmd {
-                        Command::Connect(url, access) => {
-                            let with_library = access == Access::Library;
-                            ensure!(
-                                !with_library || access == Access::for_sign_in(&url, &lib),
-                                "Sign in to this server before connecting Library."
-                            );
+                        Command::Connect(url) => {
                             restore_pending = false;
                             lib.running = false;
                             lib.save(&path)?;
                             let (a, user) = Api::login(
                                 &url,
-                                access,
-                                with_library.then_some(lib.account.as_str()),
+                                Api::library_account(&url, &lib),
                                 interrupted,
                                 |phase| {
                                     app.update(move |s, _| s.sign_in = Some(phase));
@@ -273,11 +267,10 @@ fn run(
                                 lib.requested.clear();
                                 lib.metadata.clear();
                                 lib.cuts.clear();
-                            }
-                            if !with_library {
                                 scan.forget_downloads(&lib);
                                 lib.disconnect_library();
                             }
+                            lib.connect_library();
                             incoming = Incoming::default();
                             snapshots = None;
                             uploads.run(true);
@@ -289,25 +282,20 @@ fn run(
                             crate::games::start(a.clone(), app.clone());
                             api = Some(a);
                         }
-                        Command::Library(enabled) => {
+                        Command::ConnectLibrary => {
                             ensure!(api.is_some(), "Sign in to Funkbild first");
-                            if enabled == lib.library.is_some() {
+                            if lib.library.is_some() {
                                 return Ok(());
                             }
                             let (next, user) = Api::login(
                                 &lib.instance,
-                                Access::for_library(enabled),
                                 Some(&lib.account),
                                 interrupted,
                                 |phase| app.update(move |s, _| s.sign_in = Some(phase)),
                             )?;
                             // Commit the new scope before retiring the working session.
                             let mut updated = lib.clone();
-                            if enabled {
-                                updated.library = Some(LibraryMode::OnDemand);
-                            } else {
-                                updated.disconnect_library();
-                            }
+                            updated.connect_library();
                             if let Err(e) = updated.save(&path) {
                                 let _ = next.disconnect(&lib.account);
                                 return Err(e);

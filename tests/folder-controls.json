@@ -4,7 +4,9 @@
     {"t": 0.20, "type": "tap", "key": "game-2", "hold": 0.04},
     {"t": 0.35, "type": "tap", "key": "query", "hold": 0.04},
     {"t": 0.50, "type": "tap", "key": "back", "hold": 0.04},
-    {"t": 0.65, "type": "tap", "key": "control", "hold": 0.04},
-    {"t": 0.80, "type": "tap", "key": "library", "hold": 0.04}
+    {"t": 0.62, "type": "tap", "key": "connection", "hold": 0.04},
+    {"t": 0.72, "type": "tap", "key": "sync-toggle", "hold": 0.04},
+    {"t": 0.82, "type": "key", "name": "Escape"},
+    {"t": 0.90, "type": "tap", "key": "library", "hold": 0.04}
   ]
 }

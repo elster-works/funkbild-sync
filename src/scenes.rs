@@ -12,9 +12,8 @@ pub(super) const SCENES: &[Scene] = &[
         s.recent.clear();
     }),
     ("no-clips-tray", |s| {
-        sample(s);
+        no_folders(s);
         s.compact = true;
-        s.recent.clear();
     }),
     ("connect-library", |s| {
         sample(s);
@@ -47,10 +46,28 @@ pub(super) const SCENES: &[Scene] = &[
         s.page = Page::Library;
         s.error = "Sign-in declined. Upload-only access is unchanged.".into();
     }),
+    ("download-setup", |s| {
+        sample_library(s);
+        s.page = Page::Downloads;
+        s.lib.running = false;
+    }),
+    ("download-settings", |s| {
+        sample_downloads(s);
+        s.page = Page::Downloads;
+    }),
     ("archive", |s| {
         sample_library(s);
         s.page = Page::Downloads;
         s.download_target = Some("/home/player/Videos/Funkbild".into());
+        s.download_mode = Some(LibraryMode::KeepOriginals);
+    }),
+    ("light-archive", |s| {
+        sample_library(s);
+        s.page = Page::Downloads;
+        s.lib.running = false;
+        s.download_target = Some("/home/player/Downloads/Funkbild".into());
+        s.download_mode = Some(LibraryMode::KeepOriginals);
+        s.appearance = ColorScheme::Light;
     }),
     ("downloads", sample_downloads),
     ("light-downloads", |s| {
@@ -173,16 +190,10 @@ pub(super) const SCENES: &[Scene] = &[
         s.lib.running = false;
         s.folders.retain(|dir, _| s.lib.roots.contains(dir));
     }),
-    ("no-folders", |s| {
-        sample(s);
-        s.lib = Library {
-            instance: s.lib.instance.clone(),
-            account: s.lib.account.clone(),
-            signed_in: true,
-            ..Default::default()
-        };
-        s.folders.clear();
-        s.recent.clear();
+    ("no-folders", no_folders),
+    ("light-no-folders", |s| {
+        no_folders(s);
+        s.appearance = ColorScheme::Light;
     }),
     ("sync-off", |s| {
         sample(s);
@@ -262,6 +273,20 @@ pub(super) const SCENES: &[Scene] = &[
         });
     }),
 ];
+
+fn no_folders(s: &mut State) {
+    sample(s);
+    s.lib = Library {
+        instance: s.lib.instance.clone(),
+        account: s.lib.account.clone(),
+        signed_in: true,
+        library: Some(LibraryMode::OnDemand),
+        ..Default::default()
+    };
+    s.folders.clear();
+    s.recent.clear();
+    s.browser.rows = Some(Vec::new());
+}
 
 pub(super) fn reconnect(s: &mut State) {
     sample(s);

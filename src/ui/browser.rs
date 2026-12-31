@@ -1,7 +1,7 @@
 //! Library mirrors the owner's catalogue. Opening a clip streams its current
 //! cut in Funkbild. Only an explicit save or the archive writes a file.
 use super::clips::{amount, clip_time, clip_url};
-use super::icons::CLIPS;
+use super::icons::{CLIPS, PLAY};
 use super::primitives::{ButtonStyle, INSET, flex, scroll_list, txt};
 use super::{Palette, place};
 use crate::{
@@ -11,7 +11,9 @@ use crate::{
     downloads::{CopyState, Row},
     recent::{Privacy, Remote, Status},
 };
-use rune::{El, col, el, row};
+use rune::{Color, El, col, el, icon, row};
+
+const SPLIT: f32 = 680.;
 
 fn duration(ms: Option<u64>) -> String {
     ms.map(|n| format!("{}:{:02}", n / 60000, n / 1000 % 60))
@@ -32,7 +34,7 @@ impl Palette {
                     "connect-library",
                     "Connect your library",
                     ButtonStyle::Primary,
-                    |s, _| s.library_access(true),
+                    |s, _| s.connect_library(),
                 )
             });
             if s.recent_rows(false).next().is_none() {
@@ -73,13 +75,14 @@ impl Palette {
                 })),
             ));
         }
-        let narrow = self.viewport.0 < 680.;
+        let narrow = self.viewport.0 < SPLIT;
         let selected = s
             .browser
             .visible()
             .find(|r| Some(r.source.id) == s.browser.selected);
         if narrow && let Some(entry) = selected {
             return page
+                .gap(6.)
                 .child(
                     self.button(
                         "back-library",
@@ -92,8 +95,17 @@ impl Palette {
                 )
                 .child(self.library_detail(s, entry));
         }
-        let page = page.child(self.library_tools(s));
-        let Some(current) = selected.or_else(|| s.browser.visible().next()) else {
+        let current = selected.or_else(|| s.browser.visible().next());
+        let mut left = col().min_h(0.).gap(10.).child(self.library_tools(s));
+        if let Some(entry) = current {
+            left = left.child(self.library_list(s, (!narrow).then_some(entry.source.id)));
+        }
+        if narrow && current.is_some() {
+            return page.child(left.grow(1.));
+        }
+        let detail = if let Some(entry) = current {
+            self.library_detail(s, entry)
+        } else {
             let (title, detail) = if !s.browser.query.text.trim().is_empty() {
                 ("No matching clips", "Try another title or game.")
             } else {
@@ -112,15 +124,30 @@ impl Palette {
                     ),
                 }
             };
-            return page.child(self.empty(title, detail));
+            self.empty(title, detail)
         };
+        if narrow {
+            page.child(left).child(detail)
+        } else {
+            page.child(
+                row()
+                    .min_h(0.)
+                    .grow(1.)
+                    .gap(24.)
+                    .child(left.w((self.viewport.0 * 0.35).clamp(276., 392.)))
+                    .child(detail.min_w(0.)),
+            )
+        }
+    }
+
+    fn library_list(&self, s: &State, selected: Option<uuid::Uuid>) -> El {
         let mut list = scroll_list(format!("library-list-{}", s.browser.page))
             .gap(3.)
             .pb(14.);
         for (i, entry) in s.browser.visible().enumerate() {
             let id = entry.source.id;
             let clip = &entry.source.clip;
-            let selected = !narrow && id == current.source.id;
+            let selected = Some(id) == selected;
             let mut item = self
                 .action(format!("library-clip-{i}"), &clip.title, move |s, _| {
                     s.browser.selected = Some(id)
@@ -157,7 +184,7 @@ impl Palette {
                     ),
             );
         }
-        let mut left = col().min_h(0.).gap(4.).child(list);
+        let mut left = col().grow(1.).min_h(0.).gap(4.).child(list);
         if s.browser.pages() > 1 {
             left = left.child(row().center().mb(10.).child(self.pager(
                 s.browser.page,
@@ -165,18 +192,7 @@ impl Palette {
                 State::show_library_page,
             )));
         }
-        if narrow {
-            page.child(left.grow(1.))
-        } else {
-            page.child(
-                row()
-                    .min_h(0.)
-                    .grow(1.)
-                    .gap(22.)
-                    .child(left.w((self.viewport.0 * 0.34).clamp(252., 340.)))
-                    .child(self.library_detail(s, current).min_w(0.)),
-            )
-        }
+        left
     }
 
     fn library_tools(&self, s: &State) -> El {
@@ -220,23 +236,19 @@ impl Palette {
             .h(32.)
             .padding(8.),
         );
-        if self.viewport.0 < 580. {
-            col().gap(8.).child(tabs).child(search)
-        } else {
-            row()
-                .center_y()
-                .gap(10.)
-                .child(tabs)
-                .child(flex())
-                .child(search.w(220.))
-        }
+        col().gap(8.).child(search).child(tabs)
     }
 
     fn poster(&self, s: &State, entry: &Row, large: bool) -> El {
         let id = entry.source.id;
         let frame = el().fill(self.raised).clip_rounded(6.).radius(6.);
         if let Some((_, image)) = s.browser.posters.get(&id) {
-            frame.pixels_fit(image.pixels(), rune::SurfaceFit::Fill)
+            let fit = if large {
+                rune::SurfaceFit::Fit
+            } else {
+                rune::SurfaceFit::Fill
+            };
+            frame.pixels_fit(image.pixels(), fit)
         } else if large {
             frame.child(self.water())
         } else {
@@ -253,16 +265,27 @@ impl Palette {
             slug: clip.game_ref.as_ref().map(|g| g.slug.clone()),
         };
         let url = clip_url(&s.lib.instance, &remote, None);
-        let mut detail = scroll_list(format!("detail-{id}")).gap(12.).pb(20.);
-        // Leave the actions in reach above the transfer bar in short windows.
+        let short = self.viewport.1 < 440.;
+        let mut detail = scroll_list(format!("detail-{id}"))
+            .gap(if short { 8. } else { 12. })
+            .pb(if short { 10. } else { 20. });
+        // Leave room for metadata, actions and the optional transfer bar.
+        let mut reserved = if short { 174. } else { 196. };
+        if self.viewport.0 < SPLIT {
+            reserved += 38.; // Back to clips
+        }
+        if s.progress.is_some() || s.sign_in.is_some() {
+            reserved += super::bar::BAR_HEIGHT;
+        }
         let mut poster = self
             .poster(s, entry, true)
             .w_full()
             .aspect_ratio(16. / 9.)
-            .max_h((self.viewport.1 - 318.).max(112.));
+            .max_h((self.viewport.1 - reserved).max(88.));
         let ready = clip.status == Status::Ready;
         if ready && let Some(link) = url.clone() {
-            let watch = if clip.media_kind.as_deref() == Some("image") {
+            let image = clip.media_kind.as_deref() == Some("image");
+            let watch = if image {
                 "View on Funkbild"
             } else {
                 "Watch on Funkbild"
@@ -270,6 +293,7 @@ impl Palette {
             poster = poster
                 .key("watch")
                 .label(watch)
+                .help(watch)
                 .role("link")
                 .focusable(true)
                 .press_on_return()
@@ -283,15 +307,22 @@ impl Palette {
                     row()
                         .pin(Some(0.), Some(0.), Some(0.), Some(0.))
                         .center()
-                        .child(
+                        .child(if image {
                             row()
                                 .fill(self.fg)
                                 .radius(8.)
                                 .px(14.)
                                 .h(34.)
                                 .center_y()
-                                .child(txt(watch, 13., 600., self.on_ink)),
-                        ),
+                                .child(txt(watch, 13., 600., self.on_ink))
+                        } else {
+                            row()
+                                .size(48., 48.)
+                                .radius(24.)
+                                .center()
+                                .fill(Color::BLACK.alpha(0.62))
+                                .child(icon(&PLAY, 24.).color(Color::WHITE).a11y_hidden())
+                        }),
                 );
         }
         let when = clip
@@ -306,7 +337,7 @@ impl Palette {
                         .gap(10.)
                         .center_y()
                         .child(
-                            txt(&clip.title, 16., 600., self.fg)
+                            txt(&clip.title, 18., 600., self.fg)
                                 .grow(1.)
                                 .min_w(0.)
                                 .truncate()
@@ -349,15 +380,10 @@ impl Palette {
             && matches!(clip.privacy, Privacy::Public | Privacy::Unlisted)
             && let Some(link) = url
         {
-            let copy = self.copy_link(s, "library-copy".into(), &id, link);
-            if self.viewport.0 < 400. {
-                detail = detail.child(actions.child(copy));
-                actions = row().center_y().gap(6.);
-            } else {
-                actions = actions.child(copy);
-            }
+            actions = actions.child(self.copy_link(s, "library-copy".into(), &id, link));
         }
         if clip.original_size().is_some() {
+            actions = actions.child(flex());
             let active = matches!(s.progress.as_ref().map(|p| p.phase),
                 Some(crate::transfer::Phase::Downloading(active)) if active == source.id);
             if active {
@@ -380,7 +406,7 @@ impl Palette {
                     let version = version.to_owned();
                     if self.viewport.0 < 760. {
                         detail = detail.child(actions);
-                        actions = row();
+                        actions = row().child(flex());
                     }
                     actions = actions.child(self.button(
                         "save-cut",

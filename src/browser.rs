@@ -122,6 +122,7 @@ impl State {
         self.browser = Browser::default();
         self.posters = None;
         self.download_target = None;
+        self.download_mode = None;
         self.pending_saves.clear();
     }
 

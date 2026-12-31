@@ -1,18 +1,19 @@
-//! The bar under every view works like Funkbild's player: a red line along the
-//! top edge for the running transfer, and one round button for sync itself.
+//! Transfer progress in the window and quick controls in the tray.
+use super::Palette;
 use super::account::hostname;
 use super::clips::{amount, clip_title};
 use super::icons::{PAUSE, PLAY};
 use super::primitives::{ButtonStyle, txt};
-use super::{COLUMN, Palette};
 use crate::{
     Command, State,
     transfer::{Phase, Progress},
 };
 use rune::{El, col, el, icon, row};
 
+pub(super) const BAR_HEIGHT: f32 = 60.;
+
 /// What the bar says when nothing is moving.
-fn status(s: &State, compact: bool) -> Option<(String, String)> {
+fn status(s: &State, compact: bool) -> (String, String) {
     let host = || hostname(&s.lib.instance).to_owned();
     let (title, detail) = if let Some(phase) = s.sign_in {
         // The account dialog already shows this step and its Cancel button.
@@ -28,15 +29,7 @@ fn status(s: &State, compact: bool) -> Option<(String, String)> {
     } else if !s.connected {
         ("Not signed in", "Sign in to upload clips".into())
     } else if !s.lib.has_folders() {
-        // The empty Folders view already asks for one.
-        if !compact {
-            return None;
-        }
-        if s.lib.library.is_some() {
-            ("Library connected", "Open Library to browse clips".into())
-        } else {
-            ("No folders yet", "Choose where you record".into())
-        }
+        ("No folders yet", "Choose where you record".into())
     } else if !s.lib.has_active_folder() {
         ("Every folder is paused", "Resume one to sync again".into())
     } else if !s.lib.running {
@@ -57,7 +50,7 @@ fn status(s: &State, compact: bool) -> Option<(String, String)> {
             .into(),
         )
     };
-    Some((title.to_owned(), detail))
+    (title.to_owned(), detail)
 }
 
 fn time_left(p: &Progress) -> Option<String> {
@@ -78,11 +71,15 @@ fn fraction(p: &Progress) -> f32 {
 
 impl Palette {
     pub(super) fn bar(&self, s: &State, compact: bool) -> Option<El> {
+        // A connected Library by itself has no sync controls to show.
+        let tray_controls = compact && (s.lib.has_folders() || s.lib.library.is_none());
+        if !tray_controls && s.connected && s.progress.is_none() && s.sign_in.is_none() {
+            return None;
+        }
         let progress = s.progress.as_ref().filter(|_| s.sign_in.is_none());
         let mut line = row()
             .w_full()
-            .max_w(COLUMN)
-            .h(if compact { 68. } else { 76. })
+            .h(if compact { 68. } else { BAR_HEIGHT })
             .px(if compact { 16. } else { self.margin() })
             .center_y()
             .gap(if compact || self.viewport.0 < 460. {
@@ -90,13 +87,13 @@ impl Palette {
             } else {
                 14.
             });
-        if s.connected && s.sign_in.is_none() && s.lib.has_active_folder() {
+        if compact && s.connected && s.sign_in.is_none() && s.lib.has_active_folder() {
             line = line.child(self.play_button(s));
         }
         let line = match progress {
             Some(p) => self.transfer(line, s, p, compact),
             None => {
-                let (title, detail) = status(s, compact)?;
+                let (title, detail) = status(s, compact);
                 self.standby(line, s, &title, &detail, compact)
             }
         };
@@ -176,17 +173,6 @@ impl Palette {
         } else if s.connected && s.lib.has_active_folder() || !s.connected && s.lib.signed_in {
             line
         } else if compact || !s.connected {
-            if compact && s.connected && s.lib.library.is_some() && !s.lib.has_folders() {
-                return line.child(self.button(
-                    "open-library",
-                    "Library",
-                    ButtonStyle::Secondary,
-                    |s, _| {
-                        s.navigate(crate::Page::Library);
-                        s.show_full();
-                    },
-                ));
-            }
             let action = if !s.connected {
                 "Sign in"
             } else if s.lib.has_folders() {

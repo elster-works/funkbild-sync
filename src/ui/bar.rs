@@ -32,7 +32,11 @@ fn status(s: &State, compact: bool) -> Option<(String, String)> {
         if !compact {
             return None;
         }
-        ("No folders yet", "Choose where you record".into())
+        if s.lib.library.is_some() {
+            ("Library connected", "Open Library to browse clips".into())
+        } else {
+            ("No folders yet", "Choose where you record".into())
+        }
     } else if !s.lib.has_active_folder() {
         ("Every folder is paused", "Resume one to sync again".into())
     } else if !s.lib.running {
@@ -44,7 +48,7 @@ fn status(s: &State, compact: bool) -> Option<(String, String)> {
         let watching = s.folders.keys().any(|dir| s.lib.active(dir));
         (
             "Sync is on",
-            match (watching, s.lib.downloads.is_some()) {
+            match (watching, s.lib.archive()) {
                 (true, true) => "Watching for recordings and new clips",
                 (true, false) => "Watching for new recordings",
                 (false, true) => "Watching Funkbild for new clips",
@@ -172,6 +176,17 @@ impl Palette {
         } else if s.connected && s.lib.has_active_folder() || !s.connected && s.lib.signed_in {
             line
         } else if compact || !s.connected {
+            if compact && s.connected && s.lib.library.is_some() && !s.lib.has_folders() {
+                return line.child(self.button(
+                    "open-library",
+                    "Library",
+                    ButtonStyle::Secondary,
+                    |s, _| {
+                        s.navigate(crate::Page::Library);
+                        s.show_full();
+                    },
+                ));
+            }
             let action = if !s.connected {
                 "Sign in"
             } else if s.lib.has_folders() {

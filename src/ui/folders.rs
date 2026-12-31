@@ -1,4 +1,5 @@
 //! Recording folders and the choices made for each of them.
+use super::icons::RECORDINGS;
 use super::primitives::{ButtonStyle, INSET, counted, flex, scroll_list, txt};
 use super::{Palette, name, place};
 use crate::{Command, State};
@@ -45,12 +46,12 @@ impl Palette {
     }
 
     pub(super) fn folders(&self, s: &State) -> El {
-        if s.lib.roots.is_empty() && s.lib.downloads.is_none() {
+        if s.lib.roots.is_empty() && s.lib.library.is_none() {
             return self.no_folders(s);
         }
         let mut list = scroll_list("tree").gap(24.).pb(24.);
-        if let Some(dir) = &s.lib.downloads {
-            list = list.child(self.download_folder(s, dir).key("downloads-folder"));
+        if s.lib.library.is_some() {
+            list = list.child(self.download_folder(s).key("downloads-folder"));
         }
         let mut i = 0;
         for (index, root) in s.lib.roots.iter().enumerate() {
@@ -130,9 +131,6 @@ impl Palette {
                     .child(self.block(rows)),
             );
         }
-        if s.connected && s.lib.downloads.is_none() {
-            list = list.child(self.offer_downloads());
-        }
         let coverage = if self.viewport.0 < 480. {
             self.hint(self.coverage(s))
                 .grow(1.)
@@ -143,7 +141,7 @@ impl Palette {
             self.hint(self.coverage(s)).grow(1.).min_w(0.).truncate()
         };
         col()
-            .key("library")
+            .key("folder-tree")
             .grow(1.)
             .min_h(0.)
             .gap(12.)
@@ -190,19 +188,18 @@ impl Palette {
         ));
         if s.connected {
             choices = choices.child(self.button(
-                "two-way",
-                "Only download clips",
+                "browse-library",
+                "Browse my clips",
                 ButtonStyle::Secondary,
-                |s, _| s.navigate(crate::Page::TwoWay),
+                |s, _| s.navigate(crate::Page::Library),
             ));
         }
-        col().key("empty").grow(1.).center().gap(20.).child(
-            self.empty(
-                "Where do your recordings go?",
-                "Choose the folder your recorder saves to. Nothing uploads until you turn on Upload for a folder inside it.",
-            )
-            .grow(0.),
-        ).child(choices)
+        self.introduction(
+            &RECORDINGS,
+            "Where do you save recordings?",
+            "You choose which folders upload new recordings as private drafts. Older files stay on this computer.",
+            Some(choices),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

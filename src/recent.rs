@@ -130,9 +130,33 @@ pub struct Clip {
     #[serde(default)]
     pub encode_active: bool,
     pub failure_reason: Option<String>,
+    pub media_kind: Option<String>,
+    pub source_content_type: Option<String>,
+    pub source_size_bytes: Option<u64>,
+    pub source_version: Option<String>,
+    pub source_duration_ms: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub trim_start_ms: Option<u64>,
+    pub thumb_version: Option<String>,
 }
 
 impl Clip {
+    pub fn original_size(&self) -> Option<u64> {
+        if self.status == Status::Ready
+            && self.media_kind.as_deref() == Some("video")
+            && self.source_content_type.as_deref() == Some("video/mp4")
+        {
+            self.source_size_bytes.filter(|&n| n > 0)
+        } else {
+            None
+        }
+    }
+
+    pub fn cut_version(&self) -> Option<&str> {
+        self.trim_start_ms?;
+        self.source_version.as_deref().filter(|v| !v.is_empty())
+    }
+
     /// Match Funkbild's listing date, which is independent of edits and downloads.
     pub fn posted_at(&self) -> Option<OffsetDateTime> {
         self.published_at.or(self.created_at)
@@ -242,8 +266,33 @@ enum Request {
 pub struct Monitor {
     tx: Arc<mpsc::Sender<Request>>,
     tracked: Vec<String>,
+    pub avatar: Option<rune::Image>,
 }
 impl Monitor {
+    // Load once per session, independently of transfers, storage and sign-in.
+    // A missing or unreadable photo leaves the account initials in place.
+    fn load_avatar(&self, api: Api, id: String, app: rune::AppHandle<State>) {
+        let session = Arc::downgrade(&self.tx);
+        std::thread::spawn(move || {
+            if let Ok(Some(bytes)) = api.avatar(&id) {
+                app.update(move |s, _| {
+                    if session.upgrade().is_some()
+                        && let Some(monitor) = &mut s.monitor
+                        && let Some(cache) = &s.images
+                    {
+                        monitor.avatar = Some(cache.load_resized_with_limits(
+                            bytes,
+                            [40., 40.],
+                            2.,
+                            rune::SurfaceFit::Fill,
+                            rune::ImageLimits::default().with_max_source_side(1024),
+                        ));
+                    }
+                });
+            }
+        });
+    }
+
     pub fn storage(&self) {
         let _ = self.tx.send(Request::Storage);
     }
@@ -269,12 +318,21 @@ pub fn start(api: Api, app: rune::AppHandle<State>, mut cache: Cache) -> mpsc::R
     let tx = Arc::new(tx);
     let session = Arc::downgrade(&tx);
     let initial = cache.clone();
+    let posters = (api.access == crate::api::Access::Library)
+        .then(|| crate::browser::Posters::start(api.clone(), app.clone()));
+    let profile = api.clone();
     app.update(move |s, _| {
+        s.posters = posters;
         s.metadata = initial;
-        s.monitor = Some(Monitor {
+        let monitor = Monitor {
             tx,
             tracked: Vec::new(),
-        });
+            avatar: None,
+        };
+        if let Some(app) = &s.app {
+            monitor.load_avatar(profile, s.user.id.clone(), app.clone());
+        }
+        s.monitor = Some(monitor);
     });
     std::thread::spawn(move || {
         let mut ids = Vec::new();
@@ -467,7 +525,16 @@ mod tests {
         assert!(saved.update_clip_dates(|id| (id == "0").then_some(next)));
         let mut cache = saved.metadata.clone();
         cache.insert("1".into(), Metadata::default());
+        cache.insert(
+            "unpaired".into(),
+            Metadata {
+                clip: Some(info()),
+                unavailable: false,
+            },
+        );
         saved.update_metadata(cache);
+        assert!(saved.metadata.contains_key("1"));
+        assert!(!saved.metadata.contains_key("unpaired"));
         assert_eq!(latest(&saved, &Scan::default())[0].posted_at, Some(next));
     }
 

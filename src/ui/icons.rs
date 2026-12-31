@@ -47,3 +47,39 @@ glyph!(ALERT, "M12 4L21 20H3ZM12 10V14M12 17H12.1");
 glyph!(SEARCH, "M11 4A7 7 0 1 1 11 18A7 7 0 1 1 11 4M16 16L21 21");
 solid!(PAUSE, "M7 5H9V19H7ZM15 5H17V19H15Z");
 solid!(PLAY, "M7 5L19 12L7 19Z");
+
+// Standalone illustrations above the first-use prompts. Each has the same
+// 16:9 frame, with a different treatment for the file, clip and transfer.
+macro_rules! illustration {
+    ($id:ident, $path:literal) => {
+        pub(super) static $id: Icon = Icon {
+            name: stringify!($id),
+            view: 64.,
+            body: concat!(
+                r#"<path fill="none" stroke="currentColor" stroke-width="1.6" "#,
+                r#"stroke-linecap="round" stroke-linejoin="round" d=""#,
+                $path,
+                r#""/>"#,
+            ),
+        };
+    };
+}
+
+illustration!(
+    RECORDINGS,
+    "M5 45V16Q5 12 9 12H22L28 18H51Q55 18 55 22V25
+     M7 48L12 28Q13 25 16 25H56Q60 25 59 29L54 49Q53 52 50 52H11Q6 52 5 45
+     M16 45H28"
+);
+illustration!(
+    CLIPS,
+    "M17 11H47M11 17H53
+     M10 23H54Q59 23 59 28V48Q59 53 54 53H10Q5 53 5 48V28Q5 23 10 23Z
+     M28 32L38 38L28 44Z"
+);
+illustration!(
+    TRANSFERS,
+    "M25 14H52Q57 14 57 19V28M39 50H12Q7 50 7 45V36
+     M14 13V36M6 21L14 13L22 21M50 51V28M42 43L50 51L58 43
+     M26 28H38M26 36H38"
+);

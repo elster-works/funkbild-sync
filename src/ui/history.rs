@@ -20,8 +20,6 @@ struct Entry<'a> {
     failure: Option<&'a str>,
     when: String,
     url: Option<String>,
-    /// The recording is on Funkbild and not on this computer.
-    remote_only: bool,
     /// The recording is on this computer and not on Funkbild.
     local_only: bool,
 }
@@ -51,9 +49,6 @@ impl State {
                         .map(|c| c.failure_reason.as_deref().unwrap_or("Processing failed")),
                     when,
                     url: clip_url(&self.lib.instance, &item.remote, meta),
-                    remote_only: !local
-                        && !missing
-                        && clip.is_some_and(|c| c.status == recent::Status::Ready),
                     local_only: local && missing,
                 }
             })
@@ -77,12 +72,15 @@ impl State {
 }
 
 impl Palette {
-    pub(super) fn recent_grid(&self, s: &State) -> El {
+    pub(super) fn recent_grid(&self, s: &State, intro: Option<El>) -> El {
         let entries = s.entries(false);
-        let list = scroll_list("history");
+        let mut list = scroll_list("history");
         if entries.is_empty() {
             let (title, detail) = s.nothing_recent();
             return list.center().child(self.empty(title, detail));
+        }
+        if let Some(intro) = intro {
+            list = list.gap(14.).child(intro).child(self.line());
         }
         list.child(
             el().auto_fit_columns(CARD)
@@ -152,9 +150,7 @@ impl Palette {
             .clone()
             .filter(|_| s.shareable(id))
             .map(|url| self.copy_link(s, format!("copy-{i}"), id, url));
-        if entry.remote_only && s.lib.downloads.is_some() {
-            card.child(row().gap(4.).child(self.restore(s, i, id)).children(share))
-        } else if entry.local_only {
+        if entry.local_only {
             card.child(if s.reuploads.contains(id) {
                 let active = s
                     .progress

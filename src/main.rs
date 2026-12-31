@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod activity;
 mod api;
+mod browser;
 mod downloads;
 mod files;
 mod games;
@@ -32,9 +33,8 @@ enum Page {
     #[default]
     Folders,
     Activity,
-    Recent,
-    TwoWay,
-    ServerOnly,
+    Library,
+    Downloads,
 }
 #[derive(Default)]
 struct State {
@@ -44,18 +44,17 @@ struct State {
     popup: Option<rune::WindowHandle>,
     lib: Library,
     connected: bool,
-    username: String,
+    user: api::Account,
     storage: recent::Storage,
     folders: BTreeMap<PathBuf, usize>,
     files: files::Index,
     folder: Option<PathBuf>,
     file_page: usize,
     reuploads: BTreeSet<String>,
-    restores: BTreeSet<String>,
+    pending_saves: BTreeMap<String, api::Media>,
     download_target: Option<PathBuf>,
-    server_only: Vec<api::Original>,
-    pending_downloads: usize,
-    restore_page: usize,
+    browser: browser::Browser,
+    posters: Option<browser::Posters>,
     previews: Option<files::Previews>,
     recent: Vec<recent::Recent>,
     activity: Vec<activity::Entry>,
@@ -142,8 +141,22 @@ impl State {
                     self.folders.retain(|dir, _| !dir.starts_with(&p));
                 }
                 Command::Running(on) => self.lib.running = on,
-                Command::Downloads(folder) => {
-                    self.lib.downloads = folder;
+                Command::Library(enabled) => {
+                    if enabled {
+                        self.lib.library = Some(LibraryMode::OnDemand);
+                    } else {
+                        self.lib.disconnect_library();
+                        self.clear_browser();
+                    }
+                    self.sign_in = None;
+                }
+                Command::Downloads(folder, archive) => {
+                    self.lib.downloads = Some(folder);
+                    self.lib.library = Some(if archive {
+                        LibraryMode::KeepOriginals
+                    } else {
+                        LibraryMode::OnDemand
+                    });
                     self.lib.stop_if_empty();
                     self.download_target = None;
                     self.sign_in = None;
@@ -242,7 +255,7 @@ impl State {
         self.removing = None;
         self.uploading_all = false;
         self.download_target = None;
-        self.restore_page = 0;
+        self.browser.saving = None;
         self.page = page;
         self.browse(None, 0);
         self.picker = None;
@@ -314,6 +327,7 @@ fn main() {
         setup: Some(|s, wake| s.images = Some(rune::ImageCache::new(wake))),
         poll: Some(|s, _, _| {
             s.follow_search()
+                || s.follow_library_search()
                 || s.connected
                     && s.picker.is_some()
                     && s.games.sender.is_some()

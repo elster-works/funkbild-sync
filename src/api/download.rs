@@ -1,7 +1,7 @@
-//! V1 owner catalogue and original MP4 transport. A playback URL may return
-//! a trimmed cut. Only the authenticated original endpoint is suitable here.
+//! The owner catalogue includes every clip. Only ready MP4s may enter
+//! the original download queue. A cut is an explicit, versioned export.
 use super::{Access, Api, checked, get_json};
-use crate::recent::{Clip, Status};
+use crate::recent::Clip;
 use anyhow::{Context, Result, ensure};
 use reqwest::{StatusCode, header};
 use serde::Deserialize;
@@ -13,11 +13,16 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 #[derive(Clone, Debug)]
-pub struct Original {
+pub struct LibraryClip {
     pub id: Uuid,
-    pub size: u64,
     pub clip: Clip,
     pub updated: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Media {
+    Original,
+    Cut(String),
 }
 
 // Keep the exact server timestamp, including fractional seconds, to feed
@@ -33,9 +38,6 @@ fn timestamp<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(OffsetDateTime, 
 struct Item {
     id: String,
     author_id: String,
-    media_kind: String,
-    source_content_type: Option<String>,
-    source_size_bytes: Option<u64>,
     #[serde(deserialize_with = "timestamp")]
     updated_at: (OffsetDateTime, String),
     #[serde(flatten)]
@@ -43,28 +45,16 @@ struct Item {
 }
 
 impl Item {
-    fn original(self, owner: &str) -> Result<Option<Original>> {
+    fn owned(self, owner: &str) -> Result<LibraryClip> {
         ensure!(
             self.author_id == owner,
             "Funkbild returned a different account’s clip"
         );
-        if self.media_kind != "video"
-            || self.clip.status != Status::Ready
-            || self.source_content_type.as_deref() != Some("video/mp4")
-        {
-            return Ok(None);
-        }
-        // V1 permits a null or zero size. One unavailable source should
-        // never prevent us from listing the rest of the library.
-        let Some(size) = self.source_size_bytes.filter(|&n| n > 0) else {
-            return Ok(None);
-        };
-        Ok(Some(Original {
+        Ok(LibraryClip {
             id: Uuid::parse_str(&self.id)?,
-            size,
             clip: self.clip,
             updated: self.updated_at.0,
-        }))
+        })
     }
 }
 
@@ -76,8 +66,8 @@ struct Page {
     next_cursor: Option<String>,
 }
 
-pub struct Originals {
-    pub items: Vec<Original>,
+pub struct Listing {
+    pub items: Vec<LibraryClip>,
     pub next: Option<String>,
     pub newest: Option<(OffsetDateTime, String)>,
 }
@@ -85,23 +75,23 @@ pub struct Originals {
 impl Api {
     fn require_read(&self) -> Result<()> {
         ensure!(
-            self.access == Access::TwoWay,
-            "Turn on two-way sync to download clips"
+            self.access == Access::Library,
+            "Connect your library to read clips"
         );
         Ok(())
     }
 
-    pub fn originals(
+    pub fn library_page(
         &self,
         owner: &str,
         since: Option<&str>,
         cursor: Option<&str>,
-    ) -> Result<Originals> {
+    ) -> Result<Listing> {
         self.require_read()?;
         let mut req = self
             .get("/me/clips")
             .timeout(Duration::from_secs(15))
-            .query(&[("media", "video"), ("status", "ready"), ("limit", "50")]);
+            .query(&[("limit", "50")]);
         if let Some(since) = since {
             req = req.query(&[("updatedSince", since)]);
         }
@@ -116,11 +106,9 @@ impl Api {
             if newest.as_ref().is_none_or(|last| &item.updated_at > last) {
                 newest = Some(item.updated_at.clone());
             }
-            if let Some(original) = item.original(owner)? {
-                items.push(original);
-            }
+            items.push(item.owned(owner)?);
         }
-        Ok(Originals {
+        Ok(Listing {
             items,
             next: page.next_cursor,
             newest,
@@ -128,28 +116,73 @@ impl Api {
     }
 
     // Always check ownership, including for restores from locally cached history.
-    pub fn original(&self, owner: &str, id: &str) -> Result<Original> {
+    pub fn original(&self, owner: &str, id: &str) -> Result<LibraryClip> {
         self.require_read()?;
         let id = Uuid::parse_str(id)?;
         let item: Item = serde_json::from_value(get_json(
             self.get(&format!("/clips/{id}"))
                 .timeout(Duration::from_secs(10)),
         )?)?;
-        let source = item
-            .original(owner)?
+        let source = item.owned(owner)?;
+        source
+            .clip
+            .original_size()
             .context("The original isn’t ready to download")?;
         ensure!(source.id == id, "Unexpected clip ID");
         Ok(source)
     }
 
+    /// Request the full JPEG for the detail view. Bound buffered responses.
+    pub fn poster(&self, id: Uuid, version: &str) -> Result<Vec<u8>> {
+        self.require_read()?;
+        let response = checked(
+            self.get(&format!("/clips/{id}/media/thumbnail"))
+                .query(&[("v", version)])
+                .timeout(Duration::from_secs(10))
+                .send()?,
+        )?;
+        ensure!(
+            response.status() == StatusCode::OK
+                && response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|s| s.split(';').next() == Some("image/jpeg")),
+            "Unexpected thumbnail type"
+        );
+        const MAX: u64 = 4 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        response.take(MAX + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 <= MAX && bytes.starts_with(&[0xff, 0xd8]),
+            "Invalid thumbnail"
+        );
+        Ok(bytes)
+    }
+
     pub fn download(
         &self,
-        source: &Original,
+        source: &LibraryClip,
+        media: &Media,
         output: &mut impl Write,
-        mut progress: impl FnMut(u64, f64) -> Result<()>,
+        mut progress: impl FnMut(u64, u64, f64) -> Result<()>,
     ) -> Result<()> {
         self.require_read()?;
-        let path = format!("/clips/{}/media/original", source.id);
+        let original = source
+            .clip
+            .original_size()
+            .context("Original unavailable")?;
+        let (endpoint, mut expected) = match media {
+            Media::Original => ("original", Some(original)),
+            Media::Cut(version) => {
+                ensure!(
+                    source.clip.cut_version() == Some(version),
+                    "The cut changed. Review it again."
+                );
+                ("source", None)
+            }
+        };
+        let path = format!("/clips/{}/media/{endpoint}", source.id);
         let mut done = 0;
         let mut tag = None;
         let mut buffer = vec![0; 128 * 1024];
@@ -157,7 +190,9 @@ impl Api {
         // Never join ranges from different originals. A replaced source or a
         // server ignoring If-Range causes the temporary file to be discarded.
         for attempt in 0..=2 {
-            progress(done, 0.)?;
+            if let Some(total) = expected {
+                progress(done, total, 0.)?;
+            }
             // Use the blocking client's read timeout. A per-request deadline
             // would also cap the entire transfer, even on a healthy slow link.
             let mut req = self.get(&path);
@@ -175,46 +210,61 @@ impl Api {
                 .get(header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.split(';').next());
+            if let Media::Cut(version) = media {
+                let wanted = format!("\"src-{version}\"");
+                ensure!(
+                    etag.is_some_and(|v| v == wanted.as_str()),
+                    "The cut changed. Review it again."
+                );
+            }
+            let size = *expected.get_or_insert_with(|| response.content_length().unwrap_or(0));
             ensure!(
-                mime == Some("video/mp4") && response.content_length() == Some(source.size - done),
-                "Funkbild returned an unexpected original type or size"
+                size > 0
+                    && mime == Some("video/mp4")
+                    && response.content_length() == Some(size - done),
+                "Funkbild returned an unexpected video type or size"
             );
             if let Some(ref previous) = tag {
-                let range = format!("bytes {done}-{}/{}", source.size - 1, source.size);
+                let range = format!("bytes {done}-{}/{}", size - 1, size);
                 ensure!(
                     response.status() == StatusCode::PARTIAL_CONTENT
                         && etag == Some(previous)
                         && headers
                             .get(header::CONTENT_RANGE)
                             .is_some_and(|v| v == range.as_str()),
-                    "Original changed during download"
+                    "Video changed during download"
                 );
             } else {
-                ensure!(response.status() == StatusCode::OK, "Incomplete original");
+                ensure!(response.status() == StatusCode::OK, "Incomplete video");
                 tag = etag.cloned();
             }
+            progress(done, size, 0.)?;
             let mut last = Instant::now();
             let before = done;
-            while done < source.size {
+            while done < size {
                 let n = match response.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => n,
                 };
                 output
                     .write_all(&buffer[..n])
-                    .context("Couldn’t save the original")?;
+                    .context("Couldn’t save the video")?;
                 done += n as u64;
-                if last.elapsed() >= Duration::from_millis(200) || done == source.size {
+                if last.elapsed() >= Duration::from_millis(200) || done == size {
                     last = Instant::now();
-                    progress(done, done as f64 / start.elapsed().as_secs_f64().max(0.001))?;
+                    progress(
+                        done,
+                        size,
+                        done as f64 / start.elapsed().as_secs_f64().max(0.001),
+                    )?;
                 }
             }
-            if done == source.size {
+            if done == size {
                 return Ok(());
             }
             ensure!(
                 attempt < 2 && done > before && tag.is_some(),
-                "Original download interrupted"
+                "Video download interrupted"
             );
         }
         unreachable!()

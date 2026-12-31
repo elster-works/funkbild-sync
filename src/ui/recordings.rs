@@ -206,6 +206,7 @@ impl Palette {
         };
         let state = match remote {
             _ if active.is_some() => words(active.map_or("", |job| job.phase.label()), self.fg),
+            None if s.folder == s.lib.downloads => words("Saved cut", self.muted),
             None if unknown(s) => words("", self.faint),
             None if stage == Some(Stage::Queued) => row().w(slot).child(self.pending("Queued")),
             None if s.connected => {

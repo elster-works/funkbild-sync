@@ -1,17 +1,19 @@
 # Using Funkbild Sync
 
-[Install](../README.md#install) · [Connect](#connect-to-funkbild) · [Upload](#choose-recording-folders) · [Activity](#follow-your-transfers) · [Download](#download-originals) · [Recover a clip](#recover-a-missing-copy) · [Troubleshooting](#troubleshooting)
+[Install](../README.md#install) · [Connect](#connect-to-funkbild) · [Upload](#choose-recording-folders) · [Activity](#follow-your-transfers) · [Library](#library) · [Recover a clip](#recover-a-missing-copy) · [Troubleshooting](#troubleshooting)
 
 ## Connect to Funkbild
 
 1. Enter your server's public address, such as `clips.example.org`. Sync connects over HTTPS. For a server on this computer, type the full address, such as `http://localhost:2552`.
 2. Click Continue in browser. Sync checks that the server supports Funkbild API V1 and has finished setup. Review the permissions in your browser and approve Funkbild Sync.
-3. Click the server name to see your account and storage usage, open Funkbild, or sign out. You can also revoke access in Funkbild's security settings.
+3. Click your profile picture or initials in the top right to check access and storage, change appearance, or sign out. **Open web app in browser** opens the Funkbild instance shown under it. You can revoke access in the web app's security settings.
+
+<img src="images/account.png" width="720" alt="The account menu shows Alex Walker, access to uploads and Library, storage usage, and the web app at funkbild.example." />
 
 | Mode | Permissions you approve | What Sync can do |
 | --- | --- | --- |
 | Upload only (default) | `clips:upload_draft` | Send recordings as private drafts and check their status. |
-| Two-way sync | `clips:upload_draft` and `clips:read` | Also list your clips and download ready MP4 originals. |
+| Library | `clips:upload_draft` and `clips:read` | Also browse your clips and save MP4s on this computer. |
 
 Sync signs in with PKCE and stores its token in Windows Credential Manager, the macOS Keychain, or your Linux Secret Service keyring. It verifies the exact permissions on sign-in and on every session restore, and never asks to publish or delete clips.
 
@@ -30,7 +32,7 @@ Recordings that were already in a folder when you turned it on stay where they a
 
 Uploads arrive as private drafts visible only to you and your instance admins. Change visibility in Funkbild when you want to share one.
 
-**Pause** next to a recording folder stops automatic uploads for that folder and its subfolders. The pause button in the bottom bar stops automatic uploads and downloads across the whole app. Upload, Restore, and Re-upload still work while paused.
+**Pause** next to a recording folder stops automatic uploads for that folder and its subfolders. The pause button in the bottom bar stops automatic uploads and downloads across the whole app. You can still upload, download, restore and re-upload individual clips while paused.
 
 To stop tracking a recording folder, click Remove and confirm. That clears its folder settings while leaving your recordings, uploaded clips, and upload history intact.
 
@@ -47,28 +49,35 @@ Activity lists every recording Sync has moved, will move, or couldn't move. Sear
 
 When something fails, the header notes it next to Activity. The tray and narrow windows show a Review button that opens the list.
 
-Copy link appears next to published and unlisted clips here, in Recent clips, and in the tray. Private drafts don't have it because their links only work for you.
+Copy link appears next to published and unlisted clips here, in Library, and in the tray. Private drafts don't have it because their links only work for you.
 
-## Download originals
+## Library
 
-On any computer where you want local copies, open Folders and click Set up next to Two-way sync. A machine that only downloads clips doesn't need any recording folders.
+1. Open **Library**. With upload-only access, you can still see the last 20 clips synced on this computer.
+2. Click [**Connect your library**](images/connect-library.png) and approve read access and draft uploads for the same account in your browser. Cancelling leaves your current access in place.
+3. Search by title or game. **All clips** includes private drafts and clips from other devices. **Local originals** shows clips Sync can match to files on this computer. **Missing** lists previously paired originals you can restore.
 
-1. Click Choose folder and pick a writable directory outside all recording folders.
-2. Click Turn on two-way sync and approve both permissions for the same account. If you cancel, nothing changes.
-3. Press play if sync is paused. Otherwise downloads start right after approval.
+No folders are needed to browse. Sync fetches clip details and thumbnails without automatically saving videos. Select a clip and choose **Watch on Funkbild** to stream the current cut, or **Edit in Funkbild** to open the editor and change the trim. Both open your browser, where you may need to sign in. The editor uses your browser account. Sync never asks for edit permissions.
 
-> [!IMPORTANT]
-> Make sure your drive has room for every ready MP4 original this device hasn't synced yet. That includes private clips and full recordings outside any trims you made in Funkbild.
+<img src="images/library.png" width="900" alt="Library with a private clip selected and actions to watch, edit or download it." />
 
-Open Downloaded clips to browse the copies Sync has saved. Other files in that folder are ignored, and Sync never overwrites an existing file.
+### Save a clip
 
-Use Manage to pick a new destination for future downloads or turn two-way sync off. Turning it off requires a fresh draft-only approval, while existing downloads stay where they are. Signing out turns off two-way sync on this device.
+Choose **Download** on a ready MP4. **Save original** includes all the footage, even parts trimmed out of the clip. When a clip is trimmed, **Save cut** saves the current edit as a separate file. Later edits leave that file alone. Saving a cut doesn't count as having the original.
+
+The first time you save a file, choose a writable destination outside all recording folders. Under **Folders**, click the download folder to browse saved files or **Manage downloads** to change the destination. Earlier downloads stay in place. Sync never overwrites an existing file.
+
+### Keep originals automatically
+
+Under **Folders → Manage downloads**, choose a folder and review the number and size of the available originals. **Keep originals** downloads all ready MP4 originals that this computer has never synced, including private clips, then picks up new ones. Press play if sync is paused. Previously removed originals stay missing until you restore them.
+
+If you used two-way sync before upgrading, Sync keeps your existing download folder and automatic downloads. **Stop automatic downloads** keeps Library connected and leaves your files intact. To drop read access, choose **Switch to uploads only** in the account menu and approve the change in your browser. Signing out disconnects Library on this device.
 
 ## Browse recordings
 
 - Click a folder name or clip count to see recordings, newest first, 20 per page. This works for disabled and paused folders too.
 - Click a recording to play it in your default player. Open folder launches your file manager, and clicking the status under On Funkbild opens the clip in your browser.
-- Recent clips shows up to 20 distinct clips synced on this device. The tray shows the latest three available on Funkbild. Both sort by publication date, or creation date for unpublished clips, and downloading or restoring keeps that date. After a week, Sync switches to the calendar date in your time zone.
+- The tray shows the latest three clips synced on this device that are still available on Funkbild. Library and the tray sort by publication date, or creation date for unpublished clips. Downloading or restoring a clip keeps that date. After a week, Sync switches to the calendar date in your time zone.
 
 Sync matches files by path, size, and modification time. Edits on Funkbild never rename local files or change folder links. Sync checks for updated titles, games, visibility, and processing status when you open a view, then every 10 seconds while processing and every five minutes after that.
 
@@ -79,9 +88,9 @@ Deleting a file or clip leaves the other copy alone. Sync remembers paired clips
 | What remains | What you can do |
 | --- | --- |
 | Both copies | Play the local file or open the clip on Funkbild. |
-| On Funkbild only | With two-way sync on, click Restore in Recent clips or under Folders -> Only on Funkbild. The original goes to your current download folder. |
-| On this device only | Look for No longer on Funkbild. Click Re-upload in the folder or Recent clips. Sync checks again and creates a private draft if the clip is still unavailable. |
-| Neither copy | Sync hides the pair from Recent clips and the tray. |
+| On Funkbild only | Open **Library → Missing** and click **Restore**. For a trimmed clip, open **Download** and choose **Restore** for the original. |
+| On this device only | Look for No longer on Funkbild. Click Re-upload in the recording or download folder. Sync checks again and creates a private draft if the clip is still unavailable. |
+| Neither copy | The clip disappears from Library and the tray. |
 
 No longer on Funkbild means someone deleted the clip or your account lost access. Network errors keep the last known status. A recording with an Upload button has no previous upload, and nothing will send it on its own.
 
@@ -89,13 +98,13 @@ No longer on Funkbild means someone deleted the clip or your account lost access
 
 Closing the main window keeps Sync running in the tray, or in the menu bar on macOS. On Linux this requires a tray host. Click the icon or use its context menu for compact controls, and press `Escape` or click the icon again to close them. On macOS the Dock icon shows only while the main window is open; elsewhere placement depends on your desktop.
 
-Sync follows the desktop theme by default. Click the server name to pick System, Light, or Dark for both windows.
+Sync follows the desktop theme by default. Open the account menu and pick System, Light, or Dark under **Appearance** for both windows.
 
 ## Troubleshooting
 
 ### Sync asks me to sign in again
 
-If Funkbild stops accepting a saved session, Sync pauses transfers. Click Sign in again in the bottom bar or tray, or choose Sign in for uploads only in the server menu to drop read access. Use the same account and press play after approval. Temporary network errors retry on their own.
+If Funkbild stops accepting a saved session, Sync pauses transfers. Click Sign in again in the bottom bar or tray, or choose Sign in for uploads only in the account menu to drop read access. Use the same account and press play after approval. Temporary network errors retry on their own.
 
 ### A transfer stopped
 
@@ -103,7 +112,7 @@ The tray shows the transfer phase and byte count; open the full window for a tim
 
 Uploads run one at a time. On retry, Sync asks Funkbild which parts arrived and sends only the missing ones. A SHA-256 hash lets Funkbild recognize the same recording on your account even after a rename, though a clip uploaded without that key can still produce a duplicate.
 
-Downloads alternate with uploads. Sync checks for new originals on startup and every 30 seconds while running, with a full list refresh every 30 minutes. An interrupted download resumes if the server confirms the same strong ETag. Sync checks the file type and size before moving the temporary file into place.
+Downloads alternate with uploads. A connected Library checks for changes on startup and about every 30 seconds, even while transfers are paused. Sync refreshes the full list every 30 minutes. An interrupted download resumes if the server confirms the same strong ETag. Sync checks the file type and size before moving the temporary file into place.
 
 ### A recording won't fit
 

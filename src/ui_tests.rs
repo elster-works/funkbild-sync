@@ -133,7 +133,7 @@ fn appearance_changes_keep_page_and_sync_state() {
             scale: 1.,
         },
     );
-    tap(&mut rt, "recent");
+    tap(&mut rt, "library");
     tap(&mut rt, "connection");
     for (key, scheme) in [
         ("theme-dark", ColorScheme::Dark),
@@ -142,9 +142,45 @@ fn appearance_changes_keep_page_and_sync_state() {
     ] {
         tap(&mut rt, key);
         assert_eq!(rt.state.appearance, scheme);
-        assert!(rt.state.account_open && rt.state.page == Page::Recent);
+        assert!(rt.state.account_open && rt.state.page == Page::Library);
         assert!(rt.state.connected && rt.state.lib.running);
     }
+}
+
+#[test]
+fn account_menu_names_the_user_and_opens_the_displayed_instance() {
+    let mut state = State::default();
+    scenes::sample_library(&mut state);
+    state.user.display_name = Some("Alex Walker".into());
+    state.url = TextEdit::new("other.example");
+    let mut rt = Runtime::new(state, ui::view, MIN, Env::default());
+    tap(&mut rt, "connection");
+    let text = labels(&rt);
+    for label in [
+        "Alex Walker",
+        "@player",
+        "Uploads and Library",
+        "Open web app in browser",
+        "funkbild.example",
+    ] {
+        assert!(text.iter().any(|t| t == label), "Missing {label}");
+    }
+    for key in [
+        "account",
+        "open-server",
+        "disconnect-library",
+        "theme-dark",
+        "disconnect",
+    ] {
+        let [x, y, w, h] = bounds(&rt, key);
+        assert!(
+            x >= 0. && y >= 0. && x + w <= MIN.0 && y + h <= MIN.1,
+            "{key}"
+        );
+    }
+    tap(&mut rt, "open-server");
+    assert_eq!(rt.take_url_requests(), ["https://funkbild.example"]);
+    assert!(!rt.state.account_open);
 }
 
 #[test]
@@ -152,7 +188,7 @@ fn storage_updates_keep_account_actions_in_place() {
     use recent::Storage;
     let mut state = State::default();
     sample(&mut state);
-    state.username = "a".repeat(48);
+    state.user.display_name = Some("a".repeat(48));
     let mut rt = Runtime::new(
         state,
         ui::view,
@@ -180,9 +216,6 @@ fn storage_updates_keep_account_actions_in_place() {
         assert!(rt.find("quota").is_none());
         assert_eq!(rt.find("disconnect"), Some(position));
     }
-    tap(&mut rt, "open-server");
-    assert_eq!(rt.take_url_requests(), [rt.state.lib.instance.clone()]);
-    assert!(!rt.state.account_open);
 }
 
 #[test]
@@ -191,7 +224,7 @@ fn reconnect_uses_the_displayed_server_from_the_window_and_tray() {
         let mut state = State::default();
         scenes::reconnect(&mut state);
         state.compact = compact;
-        state.page = Page::Recent;
+        state.page = Page::Library;
         state.lib.instance = "https://a-long-server-name-for-funkbild.example.com".into();
         // A dismissed server edit must not redirect a one-click sign-in.
         state.url = TextEdit::new("https://different.example.org");
@@ -215,17 +248,18 @@ fn reconnect_uses_the_displayed_server_from_the_window_and_tray() {
         assert!(rt.find("reconnect").is_none());
         assert!(rt.find("sign-in-status").is_some());
         tap(&mut rt, "cancel");
-        assert!(rt.state.page == Page::Recent && !rt.state.lib.running);
+        assert!(rt.state.page == Page::Library && !rt.state.lib.running);
         assert!(rt.find("url").is_some());
         assert!(rt.state.can_reconnect());
     }
 }
 
 #[test]
-fn expired_two_way_sessions_can_reconnect_without_read_access() {
+fn expired_library_sessions_can_reconnect_without_read_access() {
     let mut state = State::default();
     scenes::reconnect(&mut state);
     state.account_open = true;
+    state.lib.library = Some(LibraryMode::KeepOriginals);
     state.lib.downloads = Some("/home/player/Videos/Funkbild".into());
     let mut rt = Runtime::new(
         state,
@@ -279,7 +313,7 @@ fn clicks_around_the_text_focus_the_whole_field() {
 fn first_run_asks_for_a_server_before_showing_anything_else() {
     let mut rt = Runtime::new(State::default(), ui::view, (760., 500.), Env::default());
     rt.frame(0.);
-    for key in ["folders", "recent", "connection", "choose", "bar"] {
+    for key in ["folders", "library", "connection", "choose", "bar"] {
         assert!(rt.find(key).is_none(), "{key}");
     }
     rt.update(|s, _| s.url = TextEdit::new("https://clips.example.org"));
@@ -337,7 +371,7 @@ fn account_menu_preserves_the_page_and_pending_approval() {
             scale: 1.,
         },
     );
-    tap(&mut rt, "recent");
+    tap(&mut rt, "library");
     tap(&mut rt, "connection");
     assert!(rt.find("url").is_some());
     rt.state.url = TextEdit::new("https://clips.example.org");
@@ -354,7 +388,7 @@ fn account_menu_preserves_the_page_and_pending_approval() {
     rt.frame(1. / 60.);
     assert!(!rt.state.account_open);
     assert_eq!(rt.state.sign_in, Some(api::SignIn::Approving));
-    assert!(rt.state.page == Page::Recent);
+    assert!(rt.state.page == Page::Library);
     tap(&mut rt, "connection");
     tap(&mut rt, "cancel");
     assert!(rt.state.sign_in.is_none());
@@ -397,7 +431,7 @@ fn recent_clips_and_tray_show_server_dates_after_a_download() {
     for (compact, size) in [(false, (760., 500.)), (true, SMALL)] {
         let mut state = State::default();
         sample_files(&mut state);
-        state.navigate(Page::Recent);
+        state.navigate(Page::Library);
         state.compact = compact;
         state.recent[0].synced = std::time::SystemTime::now();
         let mut rt = Runtime::new(state, ui::view, size, Env::default());
@@ -449,86 +483,80 @@ fn missing_pairs_stay_out_of_recent_and_tray_while_local_copies_can_be_reuploade
 }
 
 #[test]
-fn two_way_is_opt_in_and_sync_works_with_just_a_download_folder() {
+fn library_access_does_not_require_a_folder_or_start_downloads() {
     let mut state = State::default();
     sample(&mut state);
     state.lib.remove(&state.lib.roots.first().unwrap().clone());
-    assert!(!state.lib.running && state.lib.downloads.is_none());
-    let mut rt = Runtime::new(
-        state,
-        ui::view,
-        (760., 500.),
-        Env {
-            system_dark: true,
-            scale: 1.,
-        },
-    );
-    tap(&mut rt, "two-way");
-    assert!(!labels(&rt).iter().any(|t| t == "On"));
-    assert!(rt.find("choose-downloads").is_some());
-    assert!(rt.find("enable-downloads").is_none());
+    state.recent.clear();
+    let mut rt = Runtime::new(state, ui::view, FULL, Env::default());
+    tap(&mut rt, "browse-library");
+    assert!(rt.state.lib.library.is_none());
+    assert!(rt.find("choose-downloads").is_none());
+    tap(&mut rt, "connect-library");
+    assert_eq!(rt.state.lib.library, Some(LibraryMode::OnDemand));
+    assert!(rt.state.lib.downloads.is_none() && !rt.state.lib.running);
+    rt.update(|s, _| s.browser.rows = Some(vec![]));
+    tap(&mut rt, "library-folders");
+    tap(&mut rt, "manage-downloads");
+    assert!(rt.find("start-archive").is_none());
     let dir = PathBuf::from("/home/player/Downloads/Funkbild");
-    rt.update(|s, _| {
-        s.download_target = Some(dir.clone());
-        s.error = "Sign-in declined. Upload-only access is unchanged.".into();
-    });
-    rt.frame(0.);
-    assert!(rt.state.lib.downloads.is_none());
-    assert!(rt.find("error").unwrap().1 < rt.find("enable-downloads").unwrap().1);
-    assert_eq!(
-        labels(&rt)
-            .iter()
-            .filter(|t| t.starts_with("Sign-in declined"))
-            .count(),
-        1
-    );
-    tap(&mut rt, "enable-downloads");
-    assert!(rt.state.error.is_empty());
+    rt.update(|s, _| s.download_target = Some(dir.clone()));
+    tap(&mut rt, "save-folder");
+    assert!(!rt.state.lib.has_folders());
     assert_eq!(rt.state.lib.downloads.as_ref(), Some(&dir));
-    assert!(!rt.state.lib.running && rt.state.lib.roots.is_empty());
+    tap(&mut rt, "manage-downloads");
+    tap(&mut rt, "start-archive");
+    assert!(rt.state.lib.archive() && !rt.state.lib.running);
     tap(&mut rt, "control");
     assert!(rt.state.lib.running);
     tap(&mut rt, "browse-downloads");
-    assert_eq!(rt.state.folder.as_ref(), Some(&dir));
     tap(&mut rt, "open-folder");
     assert_eq!(rt.take_path_requests()[0].path, dir);
     tap(&mut rt, "back-folders");
     tap(&mut rt, "manage-downloads");
-    assert!(labels(&rt).iter().any(|t| t == "On"));
-    rt.update(|s, _| s.sign_in = Some(api::SignIn::Approving));
-    tap(&mut rt, "cancel-access");
-    assert!(rt.state.lib.downloads.is_some() && rt.state.lib.running);
-    tap(&mut rt, "disable-downloads");
-    assert!(rt.state.lib.downloads.is_none() && !rt.state.lib.running);
+    tap(&mut rt, "stop-archive");
+    assert_eq!(rt.state.lib.library, Some(LibraryMode::OnDemand));
+    assert!(!rt.state.lib.running);
+    tap(&mut rt, "connection");
+    tap(&mut rt, "disconnect-library");
+    assert!(rt.state.lib.library.is_none() && rt.state.lib.downloads.is_none());
+    assert!(rt.state.browser.rows.is_none());
 }
 
 #[test]
-fn restore_pages_drop_missing_pairs_and_recover_when_the_last_page_disappears() {
+fn library_search_pagination_and_deletion_follow_clip_ids() {
     let mut state = State::default();
-    sample_downloads(&mut state);
-    let sample = state.server_only[0].clone();
-    for _ in 0..files::PAGE_SIZE {
-        state.server_only.push(api::Original {
-            id: uuid::Uuid::new_v4(),
-            ..sample.clone()
+    scenes::sample_library(&mut state);
+    let sample = state.browser.rows.as_ref().unwrap()[0].clone();
+    let rows = state.browser.rows.as_mut().unwrap();
+    while rows.len() <= files::PAGE_SIZE {
+        rows.push(downloads::Row {
+            source: api::LibraryClip {
+                id: uuid::Uuid::new_v4(),
+                ..(*sample.source).clone()
+            }
+            .into(),
+            copy: downloads::CopyState::New,
         });
     }
-    let mut rt = Runtime::new(
-        state,
-        ui::view,
-        (760., 500.),
-        Env {
-            system_dark: true,
-            scale: 1.,
-        },
-    );
-    tap(&mut rt, "server-only");
-    assert_eq!(rt.state.visible_originals().len(), files::PAGE_SIZE);
+    state.browser.filter();
+    let mut rt = Runtime::new(state, ui::view, FULL, Env::default());
+    assert_eq!(rt.state.browser.visible().count(), files::PAGE_SIZE);
     tap(&mut rt, "next");
-    assert_eq!(rt.state.visible_originals().len(), 1);
-    let last = rt.state.visible_originals()[0].id.to_string();
-    tap(&mut rt, "original-0");
+    assert_eq!(rt.state.browser.visible().count(), 1);
+    let last = rt
+        .state
+        .browser
+        .visible()
+        .next()
+        .unwrap()
+        .source
+        .id
+        .to_string();
+    tap(&mut rt, "watch");
     assert!(rt.take_url_requests()[0].ends_with(&last));
+    tap(&mut rt, "download-clip");
+    assert!(rt.find("download-panel").is_some());
     rt.update(move |s, _| {
         s.metadata.insert(
             last,
@@ -540,63 +568,66 @@ fn restore_pages_drop_missing_pairs_and_recover_when_the_last_page_disappears() 
         s.update_missing_copies();
     });
     rt.frame(0.);
-    assert_eq!(rt.state.restore_page, 0);
-    assert_eq!(rt.state.visible_originals().len(), files::PAGE_SIZE);
+    assert!(rt.state.browser.saving.is_none());
+    assert_eq!(rt.state.browser.page, 0);
     assert!(rt.find("next").is_none());
     rt.update(|s, _| {
-        s.server_only.clear();
-        s.pending_downloads = 2;
+        s.browser.query = TextEdit::new("APex");
+        assert!(s.follow_library_search());
     });
     rt.frame(0.);
-    assert!(labels(&rt).iter().any(|text| text == "Nothing to restore"));
-    tap(&mut rt, "show-downloads");
-    assert_eq!(rt.state.folder, rt.state.lib.downloads);
+    assert_eq!(rt.state.browser.visible().count(), 1);
+    tap(&mut rt, "open-original");
+    assert!(
+        rt.take_path_requests()[0]
+            .path
+            .ends_with("Last squad standing.mp4")
+    );
+    tap(&mut rt, "library-missing");
+    assert!(rt.find("restore").is_none());
+    rt.update(|s, _| {
+        s.browser.query = TextEdit::new("");
+        assert!(s.follow_library_search());
+    });
+    rt.frame(0.);
+    assert!(rt.find("restore").is_some());
 }
 
 #[test]
-fn restores_are_explicit_and_never_switch_on_automatic_transfers() {
+fn watching_editing_and_saving_are_independent_while_paused() {
     let mut state = State::default();
     sample_downloads(&mut state);
     state.lib.running = false;
-    let mut rt = Runtime::new(
-        state,
-        ui::view,
-        (760., 500.),
-        Env {
-            system_dark: false,
-            scale: 1.,
-        },
-    );
-    tap(&mut rt, "server-only");
-    let details = labels(&rt);
-    assert!(details.iter().any(|t| t == "Counter-Strike 2"));
-    assert!(details.iter().any(|t| t == "540 MB"));
-    assert!(details.iter().any(|t| t.ends_with(", 2021")));
-    tap(&mut rt, "restore-0");
+    state.lib.library = Some(LibraryMode::OnDemand);
+    let mut rt = Runtime::new(state, ui::view, (950., 860.), Env::default());
+    tap(&mut rt, "library");
+    let id = uuid::Uuid::from_u128(1);
+    tap(&mut rt, "watch");
+    tap(&mut rt, "edit-clip");
+    let urls = rt.take_url_requests();
+    assert!(urls[0].ends_with(&format!("/games/uncategorised/clips/{id}")));
+    assert!(urls[1].ends_with(&format!("/library/clips/{id}")));
+    assert!(rt.state.pending_saves.is_empty());
+    tap(&mut rt, "download-clip");
+    assert!(rt.find("save-original").is_some());
+    tap(&mut rt, "save-cut");
+    assert!(matches!(
+        rt.state.pending_saves.get(&id.to_string()),
+        Some(api::Media::Cut(_))
+    ));
+    assert!(rt.find("save-original").is_none());
+    tap(&mut rt, "library-missing");
+    assert_eq!(rt.state.browser.visible().count(), 1);
+    tap(&mut rt, "restore");
     assert!(
         rt.state
-            .restores
-            .contains(&uuid::Uuid::from_u128(3).to_string())
+            .pending_saves
+            .contains_key(&uuid::Uuid::from_u128(3).to_string())
     );
-    assert!(rt.find("restore-0").is_none());
-    assert!(rt.take_url_requests().is_empty());
-    tap(&mut rt, "recent");
-    assert!(rt.find("restore-0").is_none());
-    assert!(rt.find("restore-1").is_none());
-    assert!(rt.find("reupload-4").is_some());
-    scroll_to(&mut rt, "restore-3");
-    tap(&mut rt, "restore-3");
-    assert!(rt.state.restores.contains("3"));
-    assert!(!rt.state.lib.running);
-    assert!(rt.take_url_requests().is_empty());
-    tap(&mut rt, "clip-3");
-    assert_eq!(rt.take_url_requests().len(), 1);
-    rt.update(|s, _| {
-        s.restores.clear();
-        s.lib.downloads = None;
-    });
-    rt.frame(0.);
-    assert!(rt.find("restore-3").is_none());
+    assert!(rt.find("restore").is_none());
+    assert!(!rt.state.lib.running && !rt.state.lib.archive());
+    tap(&mut rt, "library-local");
+    assert!(rt.find("open-original").is_some() && rt.find("save-original").is_none());
 }
 
 #[test]
@@ -665,17 +696,28 @@ fn tray_keeps_the_full_window_button_usable_during_downloads_and_errors() {
 
 #[test]
 fn keyboard_recovery_works_while_paused_without_opening_a_link() {
-    for action in ["restore-3", "reupload-4"] {
+    for action in ["restore", "reupload-4"] {
         let mut state = State::default();
-        sample_downloads(&mut state);
-        state.navigate(Page::Recent);
+        if action == "restore" {
+            sample_downloads(&mut state);
+            state.browser.scope = browser::Scope::Missing;
+            state.browser.filter();
+        } else {
+            sample_files(&mut state);
+        }
+        state.navigate(Page::Library);
         state.lib.running = false;
-        let mut rt = Runtime::new(state, ui::view, (760., 500.), Env::default());
+        let mut rt = Runtime::new(state, ui::view, (950., 860.), Env::default());
         keyboard_activate(&mut rt, action);
         assert!(rt.take_url_requests().is_empty());
         assert!(rt.take_path_requests().is_empty());
         assert!(!rt.state.lib.running);
-        assert_eq!(rt.state.restores.contains("3"), action == "restore-3");
+        assert_eq!(
+            rt.state
+                .pending_saves
+                .contains_key(&uuid::Uuid::from_u128(3).to_string()),
+            action == "restore"
+        );
         assert_eq!(rt.state.reuploads.contains("4"), action == "reupload-4");
     }
 }
@@ -770,7 +812,7 @@ fn browse_recordings_open_local_and_remote_and_page_without_enabling_sync() {
     assert!(rt.state.reuploads.contains("4"));
     assert!(rt.find("reupload-1").is_none());
     assert!(!rt.state.lib.running && !rt.state.lib.active(&folder));
-    tap(&mut rt, "recent");
+    tap(&mut rt, "library");
     assert!(rt.state.folder.is_none());
     assert!(rt.find("reupload-4").is_none());
 }
@@ -780,7 +822,7 @@ fn recent_reupload_requires_a_matching_file_and_a_connection() {
     let mut state = State::default();
     sample_files(&mut state);
     let folder = state.folder.clone().unwrap();
-    state.navigate(Page::Recent);
+    state.navigate(Page::Library);
     let mut rt = Runtime::new(
         state,
         ui::view,
@@ -834,7 +876,7 @@ fn folders_and_tray_share_state() {
     assert!(!rt.state.lib.running);
     tap(&mut rt, "full");
     assert!(!rt.state.compact);
-    tap(&mut rt, "recent");
+    tap(&mut rt, "library");
     assert!(rt.find("clip-0").is_some());
     tap(&mut rt, "connection");
     assert!(rt.find("disconnect").is_some());
@@ -853,19 +895,13 @@ fn paused_folders_problems_and_queued_restores_stay_visible() {
     let mut state = State::default();
     sample_downloads(&mut state);
     let mut rt = Runtime::new(state, ui::view, (760., 500.), Env::default());
-    tap(&mut rt, "server-only");
-    let slot = rt.find("restore-0").unwrap();
-    tap(&mut rt, "restore-0");
-    assert!(rt.find("restore-0").is_none());
-    let queued = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.text.as_deref() == Some("Queued"))
-        .unwrap();
-    // The status takes the button's place instead of shifting the row.
-    let [x, _, w, _] = queued.rect;
-    assert!((x..x + w).contains(&slot.0), "{x} {w} {slot:?}");
-    tap(&mut rt, "back-folders");
+    tap(&mut rt, "library");
+    tap(&mut rt, "library-missing");
+    scroll_to(&mut rt, "restore");
+    tap(&mut rt, "restore");
+    assert!(rt.find("restore").is_none());
+    assert!(labels(&rt).iter().any(|label| label == "Queued"));
+    tap(&mut rt, "folders");
     assert!(!labels(&rt).iter().any(|t| t == "Paused"));
     tap(&mut rt, "pause-0");
     assert!(labels(&rt).iter().any(|t| t == "Paused"));
@@ -918,6 +954,52 @@ fn welcome_stays_centered_and_inside_small_windows() {
     }
 }
 
+fn bounds(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap_or_else(|| panic!("Missing {key}"))
+        .rect
+}
+
+#[test]
+fn library_consent_stacks_the_action_below_readable_text() {
+    for size in [MIN, (620., 440.), (760., 500.), FULL, (1440., 820.)] {
+        let mut state = State::default();
+        sample(&mut state);
+        state.recent.clear();
+        state.page = Page::Library;
+        let mut rt = Runtime::new(state, ui::view, size, Env::default());
+        rt.frame(0.);
+        let [_, title, _, title_h] = bounds(&rt, "intro-title");
+        let [x, y, w, h] = bounds(&rt, "intro-detail");
+        let [_, button, _, button_h] = bounds(&rt, "connect-library");
+        let [_, bar, _, _] = bounds(&rt, "bar");
+        assert!(
+            w >= 280. && (x + w / 2. - size.0 / 2.).abs() <= 1.,
+            "{size:?} {x} {w}"
+        );
+        assert!(title >= ui::HEADER && title + title_h <= y, "{size:?}");
+        assert!(y + h < button && button + button_h <= bar, "{size:?}");
+    }
+}
+
+#[test]
+fn activity_waits_for_history_before_showing_filters() {
+    let mut state = State::default();
+    sample(&mut state);
+    state.page = Page::Activity;
+    let mut rt = Runtime::new(state, ui::view, MIN, Env::default());
+    rt.frame(0.);
+    assert!(labels(&rt).iter().any(|t| t == "No transfers yet"));
+    assert!(rt.find("activity-search").is_none() && rt.find("tab-failed").is_none());
+    let mut history = State::default();
+    sample_activity(&mut history);
+    rt.update(|s, _| s.activity = history.activity);
+    tap(&mut rt, "tab-failed");
+    assert!(rt.find("activity-search").is_some());
+}
+
 #[test]
 fn narrow_windows_keep_controls_in_bounds_and_non_overlapping() {
     for (width, height) in [MIN, (500., 480.), (627., 687.)] {
@@ -926,18 +1008,11 @@ fn narrow_windows_keep_controls_in_bounds_and_non_overlapping() {
         sample(&mut state);
         let mut rt = Runtime::new(state, ui::view, (width, height), Env::default());
         rt.frame(0.);
-        let bounds = |rt: &Runtime<State>, key: &str| {
-            rt.elements()
-                .into_iter()
-                .find(|e| e.key.as_deref() == Some(key))
-                .unwrap_or_else(|| panic!("Missing {key} at {width}x{height}"))
-                .rect
-        };
         let [cx, _, cw, _] = bounds(&rt, "connection");
-        let [rx, _, rw, _] = bounds(&rt, "recent");
+        let [rx, _, rw, _] = bounds(&rt, "activity-page");
         assert!(
             rx + rw <= cx + 0.5 && cx + cw <= width + 0.5,
-            "Header overflow at {width}x{height}: recent={:?}, connection={:?}",
+            "Header overflow at {width}x{height}: activity={:?}, connection={:?}",
             [rx, rw],
             [cx, cw]
         );
@@ -997,7 +1072,7 @@ fn narrow_windows_keep_controls_in_bounds_and_non_overlapping() {
         sample_activity(&mut activity_state);
         let mut rt = Runtime::new(activity_state, ui::view, (width, height), Env::default());
         rt.frame(0.);
-        let [navx, _, navw, _] = bounds(&rt, "recent");
+        let [navx, _, navw, _] = bounds(&rt, "activity-page");
         let [accx, _, accw, _] = bounds(&rt, "connection");
         assert!(
             navx + navw <= accx + 0.5 && accx + accw <= width + 0.5,
@@ -1005,7 +1080,7 @@ fn narrow_windows_keep_controls_in_bounds_and_non_overlapping() {
         );
         rt.update(|s, _| s.navigate(Page::Folders));
         rt.frame(1. / 60.);
-        let [navx, _, navw, _] = bounds(&rt, "recent");
+        let [navx, _, navw, _] = bounds(&rt, "activity-page");
         let [accx, _, accw, _] = bounds(&rt, "connection");
         assert!(
             navx + navw <= accx + 0.5 && accw >= 70. && accx + accw <= width + 0.5,
@@ -1040,42 +1115,40 @@ fn narrow_windows_keep_controls_in_bounds_and_non_overlapping() {
             name.rect
         );
 
-        // Server-only restore list: title stays readable and action stays in bounds.
+        // Library list and detail take turns on smaller screens.
         let mut dl_state = State::default();
-        sample_downloads(&mut dl_state);
-        dl_state.page = Page::ServerOnly;
+        scenes::sample_library(&mut dl_state);
         let mut rt = Runtime::new(dl_state, ui::view, (width, height), Env::default());
         rt.frame(0.);
-        let [orig_x, _, orig_w, _] = bounds(&rt, "original-0");
-        let [rest_x, _, rest_w, _] = bounds(&rt, "restore-0");
-        assert!(
-            orig_w >= 150. && orig_x + orig_w <= rest_x + 0.5 && rest_x + rest_w <= width + 0.5,
-            "Server-only row cramped or overflowing at {width}x{height}: orig={:?}, restore={:?}",
-            [orig_x, orig_w],
-            [rest_x, rest_w]
-        );
-
-        // Two-way setup: explanatory text stays within the viewport.
-        let mut tw_state = State::default();
-        sample(&mut tw_state);
-        tw_state.page = Page::TwoWay;
-        tw_state.download_target = Some("/home/player/Videos/Funkbild".into());
-        let mut rt = Runtime::new(tw_state, ui::view, (width, height), Env::default());
-        rt.frame(0.);
-        let note = rt
-            .elements()
-            .into_iter()
-            .find(|e| {
-                e.text
-                    .as_deref()
-                    .is_some_and(|t| t.starts_with("Your browser asks you"))
-            })
-            .unwrap();
-        assert!(
-            note.rect[0] + note.rect[2] <= width + 0.5,
-            "Two-way note overflows at {width}x{height}: {:?}",
-            note.rect
-        );
+        for key in [
+            "library-search",
+            "library-local",
+            "library-missing",
+            "library-clip-0",
+        ] {
+            let [x, _, w, _] = bounds(&rt, key);
+            assert!(
+                x >= 0. && w > 0. && x + w <= width + 0.5,
+                "{key} at {width}"
+            );
+        }
+        tap(&mut rt, "library-clip-0");
+        scroll_to(&mut rt, "download-clip");
+        tap(&mut rt, "download-clip");
+        for key in ["watch", "edit-clip", "save-cut", "save-original"] {
+            let [x, _, w, _] = bounds(&rt, key);
+            assert!(
+                x >= 0. && w > 0. && x + w <= width + 0.5,
+                "{key} at {width}"
+            );
+        }
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: Default::default(),
+        });
+        rt.frame(1. / 60.);
+        tap(&mut rt, "back-library");
+        assert!(rt.find("library-clip-0").is_some());
     }
 }
 
@@ -1089,13 +1162,7 @@ fn row_text_stays_clear_of_the_hover_edge() {
         (sample, "game-"),
         (sample_files, "file-"),
         (sample_files, "remote-"),
-        (
-            |s| {
-                sample_downloads(s);
-                s.page = Page::ServerOnly;
-            },
-            "original-",
-        ),
+        (scenes::sample_library, "library-clip-"),
     ];
     for width in [360., 500., 627., 760., 1440.] {
         for (setup, prefix) in views {
@@ -1157,7 +1224,7 @@ fn activity_rows_offer_what_each_transfer_still_allows() {
     assert_eq!(rt.state.visible_activity().0.len(), 2);
     tap(&mut rt, "retry-all");
     assert_eq!(rt.state.failures(), 0);
-    assert!(labels(&rt).iter().any(|t| t == "Nothing failed"));
+    assert!(labels(&rt).iter().any(|t| t == "No failed transfers"));
     assert!(rt.find("retry-all").is_none());
     assert!(rt.take_url_requests().is_empty() && rt.take_path_requests().is_empty());
 
@@ -1184,8 +1251,8 @@ fn only_links_that_work_for_others_can_be_copied() {
     // Clip 0 is public and clip 3 unlisted. The rest are private or gone.
     for (page, size, compact) in [
         (Page::Activity, (950., 1400.), false),
-        (Page::Recent, (950., 1400.), false),
-        (Page::Recent, SMALL, true),
+        (Page::Library, (950., 1400.), false),
+        (Page::Library, SMALL, true),
     ] {
         let mut state = State::default();
         sample_activity(&mut state);

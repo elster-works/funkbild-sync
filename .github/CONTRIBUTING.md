@@ -59,4 +59,4 @@ Windows CI compiles with two parallel Cargo jobs. The script defaults to one loc
 
 Use a branch name like `fix/tray-icon` and a [Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/) subject like `fix(tray): keep the transfer visible while paused`. Describe how to reproduce the problem and what you tested. For UI changes, use sample data in screenshots.
 
-For changes to transfers or sign-in, check the failure path too. Upload-only sign-in requests exactly `clips:upload_draft`. Two-way sync adds `clips:read` after approval. Keep the surviving copy when a clip goes missing, and leave **Restore** and **Re-upload** up to the user.
+For changes to transfers or sign-in, check the failure path too. Upload-only sign-in requests exactly `clips:upload_draft`. Connecting Library adds `clips:read` after approval. Keep archive downloads a separate opt-in. Keep the surviving copy when a clip goes missing, and leave **Restore** and **Re-upload** up to the user.

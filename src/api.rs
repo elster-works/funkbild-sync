@@ -1,8 +1,8 @@
 //! Funkbild V1 requests shared by the worker and background readers.
 mod device;
 mod download;
-pub use device::{Access, SignIn};
-pub use download::Original;
+pub use device::{Access, Account, SignIn};
+pub use download::{LibraryClip, Media};
 
 use crate::library::{Game, Record, Stamp, stamp};
 use crate::transfer::{self, Event, Phase, Report};
@@ -35,7 +35,7 @@ pub struct Api {
     client: Client,
     pub origin: String,
     token: String,
-    access: Access,
+    pub(crate) access: Access,
 }
 fn client() -> Result<Client> {
     Ok(Client::builder()
@@ -207,6 +207,49 @@ impl Api {
         let usage = get_json(self.get("/me/storage").timeout(Duration::from_secs(8)))?;
         Ok(serde_json::from_value(usage)?)
     }
+
+    /// Token inspection gives us a name. The optional profile image lives on
+    /// /me. Only fetch public assets on this instance, without the device token.
+    pub fn avatar(&self, account: &str) -> Result<Option<Vec<u8>>> {
+        let timeout = Duration::from_secs(8);
+        let profile = get_json(self.get("/me").timeout(timeout))?;
+        ensure!(profile["id"] == account, "Unexpected profile account");
+        let Some(path) = profile["image"]
+            .as_str()
+            .filter(|url| url.starts_with("/api/v1/assets/users/"))
+        else {
+            return Ok(None);
+        };
+        let url = reqwest::Url::parse(&format!("{}{path}", self.origin))?;
+        ensure!(
+            url.path().starts_with("/api/v1/assets/users/") && url.path().ends_with(".webp"),
+            "Unexpected avatar path"
+        );
+        let response = self
+            .client
+            .get(url)
+            .timeout(timeout)
+            .send()?
+            .error_for_status()?;
+        ensure!(
+            response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .is_some_and(|v| v == "image/webp"),
+            "Unexpected avatar type"
+        );
+        const LIMIT: u64 = 2 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        response.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 <= LIMIT
+                && bytes.starts_with(b"RIFF")
+                && bytes.get(8..12) == Some(b"WEBP"),
+            "Invalid avatar"
+        );
+        Ok(Some(bytes))
+    }
+
     pub fn clip(&self, id: &str, etag: Option<&str>) -> Result<crate::recent::Response> {
         use crate::recent::Response;
         use reqwest::header::{ETAG, IF_NONE_MATCH};
@@ -537,6 +580,45 @@ pub mod tests {
     }
 
     #[test]
+    fn avatar_uses_only_public_images_on_the_signed_in_instance() -> Result<()> {
+        let (api, fixture) = test_api();
+        let photo = rune::encode_webp_lossless(1, 1, &[10, 20, 30, 255]).unwrap();
+        let bytes = photo.clone();
+        let server = std::thread::spawn(move || {
+            let path = "/api/v1/assets/users/player/avatar-1.webp?v=2";
+            let profile =
+                |id, image| {
+                    let req = request(&fixture);
+                    assert_eq!(req.url(), "/api/v1/me");
+                    assert!(req.headers().iter().any(|h| h.field.equiv("Authorization")
+                        && h.value.as_str() == "Bearer scoped-token"));
+                    let body = json!({"id": id, "image": image});
+                    req.respond(tiny_http::Response::from_string(body.to_string()))
+                        .unwrap();
+                };
+            profile("player", path);
+            let req = request(&fixture);
+            assert_eq!(req.url(), path);
+            assert!(!req.headers().iter().any(|h| h.field.equiv("Authorization")));
+            req.respond(
+                tiny_http::Response::from_data(bytes).with_header(
+                    "Content-Type: image/webp"
+                        .parse::<tiny_http::Header>()
+                        .unwrap(),
+                ),
+            )
+            .unwrap();
+            profile("player", "https://other.example/avatar.webp");
+            profile("other", path);
+        });
+        assert_eq!(api.avatar("player")?, Some(photo));
+        assert!(api.avatar("player")?.is_none());
+        assert!(api.avatar("player").is_err());
+        server.join().unwrap();
+        Ok(())
+    }
+
+    #[test]
     fn refresh_reads_only_the_requested_clip_and_handles_errors() -> Result<()> {
         use crate::recent::Response;
         let (api, fixture) = test_api();
@@ -717,29 +799,67 @@ pub mod tests {
         // A second device should pull the full private original once. The
         // initial uploader must not download another copy of its own work.
         let reader = Api {
-            access: Access::TwoWay,
-            token: std::env::var("SYNC_TEST_TWO_WAY")?,
+            access: Access::Library,
+            token: std::env::var("SYNC_TEST_LIBRARY")?,
             ..api.clone()
         };
         let owner = std::env::var("SYNC_TEST_USER")?;
+        assert!(api.avatar(&owner)?.is_none());
         assert_eq!(api.get("/me/clips").send()?.status(), StatusCode::FORBIDDEN);
-        assert!(reader.originals(&owner, None, None)?.items.is_empty());
+        let listing = reader.library_page(&owner, None, None)?;
+        assert!(
+            listing
+                .items
+                .iter()
+                .any(|r| r.id.to_string() == id && r.clip.processing())
+        );
+        assert!(
+            listing
+                .items
+                .iter()
+                .all(|r| r.clip.original_size().is_none())
+        );
         checked(api.post(&format!("/fixture/ready/{id}")).send()?)?;
         let mut catalogue = crate::downloads::Catalogue::default();
         catalogue.refresh(&reader, &owner, || false)?;
         assert!(catalogue.pending(&lib).is_empty());
         let dir = tempfile::tempdir()?;
         let mut second = crate::Library {
+            library: Some(crate::LibraryMode::OnDemand),
             downloads: Some(dir.path().canonicalize()?),
             ..Default::default()
         };
         assert_eq!(catalogue.pending(&second), [Uuid::parse_str(&id)?]);
+        // A cut is a separate export. It must not satisfy the original pairing.
+        let listed = catalogue
+            .get(&Uuid::parse_str(&id)?)
+            .context("Clip not listed")?;
+        let version = listed
+            .clip
+            .thumb_version
+            .as_deref()
+            .context("Missing thumbnail")?;
+        assert_eq!(
+            reader.poster(listed.id, version)?,
+            std::fs::read(std::env::var("SYNC_TEST_POSTER")?)?
+        );
+        let cut = Media::Cut(listed.clip.cut_version().context("Missing cut")?.to_owned());
         let source = reader.original(&owner, &id)?;
+        let (saved, snapshot) =
+            crate::downloads::save(&reader, &second, &source, &cut, |_, _, _, _| Ok(()))?;
+        assert_eq!(
+            std::fs::read(&saved)?,
+            std::fs::read(std::env::var("SYNC_TEST_CUT")?)?
+        );
+        second.cuts.insert(saved, snapshot.stamp);
+        assert_eq!(catalogue.pending(&second), [source.id]);
         // A ready clip may still be encoding other playback qualities.
         assert_eq!(source.clip.status, crate::recent::Status::Ready);
         assert_eq!(source.clip.privacy, crate::recent::Privacy::Private);
         let (downloaded, received) =
-            crate::downloads::save(&reader, &second, &source, |_, _, _| Ok(()))?;
+            crate::downloads::save(&reader, &second, &source, &Media::Original, |_, _, _, _| {
+                Ok(())
+            })?;
         assert_eq!(received.posted_at, clip.posted_at());
         assert_eq!(std::fs::read(&downloaded)?, std::fs::read(&path)?);
         second.finish(downloaded.clone(), received, None);
@@ -1095,12 +1215,12 @@ pub mod tests {
     #[test]
     #[ignore = "run with tests/server.sh and a temporary browser session"]
     fn device_fixture() -> Result<()> {
-        for access in [Access::Upload, Access::TwoWay] {
+        for access in [Access::Upload, Access::Library] {
             approve_device(access, access)?;
         }
         // The Funkbild consent form allows deselecting a requested permission.
         // Never install a partial grant or leave it active on the server.
-        let err = approve_device(Access::TwoWay, Access::Upload).unwrap_err();
+        let err = approve_device(Access::Library, Access::Upload).unwrap_err();
         ensure!(
             err.to_string().contains("read access"),
             "Unexpected partial consent result: {err}"

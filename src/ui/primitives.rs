@@ -143,6 +143,47 @@ impl Palette {
             ))
     }
 
+    /// Full-page introductions use a single column. Give wrapped text the
+    /// available width before centering the illustration and actions.
+    pub(super) fn introduction(
+        &self,
+        picture: &'static Icon,
+        title: &str,
+        detail: &str,
+        actions: Option<El>,
+    ) -> El {
+        let short = self.viewport.1 < 440.;
+        let words = col()
+            .w_full()
+            .gap(7.)
+            .child(
+                txt(title, 18., 600., self.fg)
+                    .key("intro-title")
+                    .align(rune::Align::Center)
+                    .wrap(),
+            )
+            .child(
+                self.prose(detail)
+                    .key("intro-detail")
+                    .align(rune::Align::Center),
+            );
+        let group = col()
+            .w_full()
+            .max_w(368.)
+            .items_center()
+            .gap(if short { 14. } else { 18. })
+            .children((!short).then(|| icon(picture, 64.).color(self.faint).a11y_hidden()))
+            .child(words)
+            .children(actions);
+        // Spacers collapse when a notice leaves little room for the prompt.
+        scroll_list("empty")
+            .items_center()
+            .pb(if short { 14. } else { 20. })
+            .child(flex())
+            .child(group)
+            .child(flex())
+    }
+
     pub(super) fn empty(&self, title: &str, detail: &str) -> El {
         let mut empty = col()
             .grow(1.)

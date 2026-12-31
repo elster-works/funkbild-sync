@@ -3,7 +3,7 @@ use crate::transfer::{self, Event, Progress};
 use crate::{
     State,
     activity::{self, Uploads},
-    api::{Access, Api, RateLimited, SessionExpired},
+    api::{Access, Api, Media, RateLimited, SessionExpired},
     downloads::{self, Incoming},
     library::*,
 };
@@ -22,7 +22,8 @@ use std::{
 
 pub enum Command {
     Connect(String, Access),
-    Downloads(Option<PathBuf>),
+    Library(bool),
+    Downloads(PathBuf, bool),
     Disconnect,
     Root(PathBuf),
     Remove(PathBuf),
@@ -38,13 +39,16 @@ pub enum Command {
 enum Request {
     Control(Command),
     Reupload(PathBuf, String),
-    Restore(String),
+    Download(String, Media, Option<PathBuf>),
     Upload(Vec<PathBuf>),
     Skip(PathBuf),
 }
 enum Job {
     Upload(PathBuf, Option<String>),
-    Download { id: String, manual: bool },
+    Download {
+        id: String,
+        request: Option<(Media, Option<PathBuf>)>,
+    },
 }
 
 #[derive(Default)]
@@ -70,7 +74,7 @@ impl Queue {
             self.prefer_download = false;
             Some(Job::Download {
                 id: self.downloads.pop_front()?,
-                manual: false,
+                request: None,
             })
         } else {
             self.prefer_download = true;
@@ -93,8 +97,8 @@ impl Worker {
     pub fn reupload(&self, path: PathBuf, id: String) {
         let _ = self.tx.send(Request::Reupload(path, id));
     }
-    pub fn restore(&self, id: String) {
-        let _ = self.tx.send(Request::Restore(id));
+    pub fn download(&self, id: String, media: Media, folder: Option<PathBuf>) {
+        let _ = self.tx.send(Request::Download(id, media, folder));
     }
     /// Queue recordings regardless of their folder's switch.
     pub fn upload(&self, paths: Vec<PathBuf>) {
@@ -118,8 +122,8 @@ impl Worker {
                     s.error = format!("Sync stopped. {e}");
                     s.worker = None;
                     s.connected = false;
+                    s.clear_browser();
                     s.reuploads.clear();
-                    s.restores.clear();
                     s.sign_in = None;
                     s.progress = None;
                 });
@@ -138,6 +142,15 @@ fn data_dir() -> Result<PathBuf> {
             .data_local_dir()
             .to_owned(),
     )
+}
+
+fn destination(lib: &Library, selected: &Path) -> Result<PathBuf> {
+    let dir = selected
+        .canonicalize()
+        .context("Cannot open the selected download folder")?;
+    lib.check_downloads(&dir)?;
+    tempfile::NamedTempFile::new_in(&dir).context("Cannot write to the selected folder")?;
+    Ok(dir)
 }
 
 /// `api` is only set by tests, which have no keyring to restore a session from.
@@ -179,7 +192,10 @@ fn run(
         let job = match rx.recv_timeout(wait) {
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             Ok(Request::Reupload(path, id)) => Some(Job::Upload(path, Some(id))),
-            Ok(Request::Restore(id)) => Some(Job::Download { id, manual: true }),
+            Ok(Request::Download(id, media, folder)) => Some(Job::Download {
+                id,
+                request: Some((media, folder)),
+            }),
             Ok(Request::Upload(paths)) => {
                 for p in paths {
                     if lib.request(p.clone(), &scan) {
@@ -212,7 +228,8 @@ fn run(
                 if matches!(
                     cmd,
                     Command::Connect(..)
-                        | Command::Downloads(_)
+                        | Command::Downloads(..)
+                        | Command::Library(_)
                         | Command::Running(true)
                         | Command::Stop(_)
                 ) {
@@ -223,15 +240,16 @@ fn run(
                     Command::Connect(..)
                         | Command::Remove(_)
                         | Command::Root(_)
-                        | Command::Downloads(_)
+                        | Command::Downloads(..)
+                        | Command::Library(_)
                 );
                 let result = (|| -> Result<()> {
                     match cmd {
                         Command::Connect(url, access) => {
-                            let two_way = access == Access::TwoWay;
+                            let with_library = access == Access::Library;
                             ensure!(
-                                !two_way || access == Access::for_sign_in(&url, &lib),
-                                "Turn on two-way sync after signing in to this server."
+                                !with_library || access == Access::for_sign_in(&url, &lib),
+                                "Sign in to this server before connecting Library."
                             );
                             restore_pending = false;
                             lib.running = false;
@@ -239,7 +257,7 @@ fn run(
                             let (a, user) = Api::login(
                                 &url,
                                 access,
-                                two_way.then_some(lib.account.as_str()),
+                                with_library.then_some(lib.account.as_str()),
                                 interrupted,
                                 |phase| {
                                     app.update(move |s, _| s.sign_in = Some(phase));
@@ -254,80 +272,91 @@ fn run(
                                 lib.skipped.clear();
                                 lib.requested.clear();
                                 lib.metadata.clear();
+                                lib.cuts.clear();
                             }
-                            if !two_way {
-                                lib.downloads = None;
+                            if !with_library {
+                                scan.forget_downloads(&lib);
+                                lib.disconnect_library();
                             }
                             incoming = Incoming::default();
                             snapshots = None;
                             uploads.run(true);
                             retry_uploads = Instant::now();
                             lib.instance = a.origin.clone();
-                            lib.account = user.id;
+                            lib.account.clone_from(&user.id);
                             lib.signed_in = true;
-                            app.update(move |s, _| s.username = user.username);
+                            app.update(move |s, _| s.user = user);
                             crate::games::start(a.clone(), app.clone());
                             api = Some(a);
                         }
-                        Command::Downloads(selected) => {
+                        Command::Library(enabled) => {
                             ensure!(api.is_some(), "Sign in to Funkbild first");
-                            let folder = selected
-                                .map(|p| p.canonicalize())
-                                .transpose()
-                                .context("Cannot open the selected download folder")?;
-                            if let Some(dir) = &folder {
-                                lib.check_downloads(dir)?;
-                                tempfile::NamedTempFile::new_in(dir)
-                                    .context("Cannot write to the selected folder")?;
+                            if enabled == lib.library.is_some() {
+                                return Ok(());
                             }
-                            let changing_access = folder.is_some() != lib.downloads.is_some();
-                            let mut previous = None;
-                            if changing_access {
-                                let (next, user) = Api::login(
-                                    &lib.instance,
-                                    Access::for_downloads(folder.is_some()),
-                                    Some(&lib.account),
-                                    interrupted,
-                                    |phase| app.update(move |s, _| s.sign_in = Some(phase)),
-                                )
-                                .map_err(|why| {
-                                    let mode = if folder.is_some() {
-                                        "Upload-only"
-                                    } else {
-                                        "Two-way"
-                                    };
-                                    anyhow::anyhow!(
-                                        "{}. {mode} access is unchanged.",
-                                        why.to_string().trim_end_matches('.')
-                                    )
-                                })?;
-                                previous = api.replace(next.clone());
-                                snapshots = None;
-                                app.update(move |s, _| {
-                                    s.monitor = None;
-                                    s.username = user.username;
-                                });
-                                crate::games::start(next, app.clone());
+                            let (next, user) = Api::login(
+                                &lib.instance,
+                                Access::for_library(enabled),
+                                Some(&lib.account),
+                                interrupted,
+                                |phase| app.update(move |s, _| s.sign_in = Some(phase)),
+                            )?;
+                            // Commit the new scope before retiring the working session.
+                            let mut updated = lib.clone();
+                            if enabled {
+                                updated.library = Some(LibraryMode::OnDemand);
+                            } else {
+                                updated.disconnect_library();
                             }
-                            if let Some(dir) = &lib.downloads {
-                                scan.clips.retain(|p, _| !p.starts_with(dir));
+                            if let Err(e) = updated.save(&path) {
+                                let _ = next.disconnect(&lib.account);
+                                return Err(e);
                             }
-                            lib.downloads = folder;
-                            lib.stop_if_empty();
-                            lib.save(&path)?;
+                            scan.forget_downloads(&lib);
+                            lib = updated;
+                            let previous = api.replace(next.clone());
+                            snapshots = None;
                             incoming = Incoming::default();
-                            app.update(|s, _| s.navigate(crate::Page::Folders));
+                            app.update(move |s, _| {
+                                s.monitor = None;
+                                s.clear_browser();
+                                s.user = user;
+                            });
+                            crate::games::start(next, app.clone());
                             if let Some(old) = previous
                                 && old.disconnect(&lib.account).is_err()
                             {
-                                error = "Sync mode changed. Check the old device session in Funkbild’s security settings.".into();
+                                error = "Access changed. Check the old device session in Funkbild’s security settings.".into();
                             }
+                        }
+                        Command::Downloads(selected, archive) => {
+                            ensure!(
+                                api.is_some() && lib.library.is_some(),
+                                "Connect your library first"
+                            );
+                            // A missing drive must never prevent stopping the archive.
+                            let folder = if !archive && lib.downloads.as_ref() == Some(&selected) {
+                                selected
+                            } else {
+                                destination(&lib, &selected)?
+                            };
+                            scan.forget_downloads(&lib);
+                            lib.downloads = Some(folder);
+                            lib.library = Some(if archive {
+                                LibraryMode::KeepOriginals
+                            } else {
+                                LibraryMode::OnDemand
+                            });
+                            lib.stop_if_empty();
+                            incoming.resume();
+                            app.update(|s, _| s.navigate(crate::Page::Folders));
                         }
                         Command::Disconnect | Command::Expired => {
                             restore_pending = false;
                             lib.end_session();
                             if matches!(cmd, Command::Disconnect) {
-                                lib.downloads = None;
+                                scan.forget_downloads(&lib);
+                                lib.disconnect_library();
                             }
                             incoming = Incoming::default();
                             lib.save(&path)?;
@@ -412,10 +441,10 @@ fn run(
                     match Api::restore(
                         &lib.instance,
                         &lib.account,
-                        Access::for_downloads(lib.downloads.is_some()),
+                        Access::for_library(lib.library.is_some()),
                     ) {
                         Ok((a, user)) => {
-                            app.update(move |s, _| s.username = user.username);
+                            app.update(move |s, _| s.user = user);
                             crate::games::start(a.clone(), app.clone());
                             api = Some(a);
                             error.clear();
@@ -457,9 +486,8 @@ fn run(
                 }
                 uploads.observe(&next, &scan);
                 queue.clear();
-                if let Err(e) = next.include_downloads(&lib) {
-                    incoming.error = e.to_string();
-                } else if lib.downloads.is_some()
+                let folder_error = next.include_downloads(&lib).err();
+                if lib.library.is_some()
                     && let Some(a) = api.as_ref()
                 {
                     let interrupted = || version.load(Ordering::SeqCst) != generation;
@@ -473,7 +501,11 @@ fn run(
                     }
                     match incoming.plan(a, &lib, &upload_sizes, interrupted) {
                         Ok(downloads) => {
-                            queue.downloads = downloads;
+                            if let Some(e) = folder_error {
+                                incoming.error = e.to_string();
+                            } else {
+                                queue.downloads = downloads;
+                            }
                             if incoming.catalogue.apply_dates(&mut lib) {
                                 lib.save(&path)?;
                             }
@@ -639,10 +671,12 @@ fn run(
                     }
                 }
             });
-        } else if let Some(Job::Download { id, manual }) = job {
+        } else if let Some(Job::Download { id, request }) = job {
+            let manual = request.is_some();
+            let (media, folder) = request.unwrap_or((Media::Original, None));
             // The queue may predate a completed, deduplicated upload.
             if !manual && (lib.uploads.values().any(|r| r.id == id) || lib.retired.contains(&id)) {
-                incoming.transferred(&id, false);
+                incoming.transferred(&id);
                 continue;
             }
             let interrupted = || version.load(Ordering::SeqCst) != generation;
@@ -650,11 +684,14 @@ fn run(
                 ensure!(!interrupted(), "Sync interrupted");
                 let api = api.as_ref().context("Sign in to Funkbild first")?;
                 ensure!(!incoming.limited(), "Funkbild downloads will retry shortly");
+                ensure!(lib.library.is_some(), "Connect your library first");
                 let source = if manual {
                     ensure!(
-                        !lib.uploads
-                            .iter()
-                            .any(|(p, r)| r.id == id && scan.matches(p, r)),
+                        media != Media::Original
+                            || !lib
+                                .uploads
+                                .iter()
+                                .any(|(p, r)| r.id == id && scan.matches(p, r)),
                         "A local copy already exists"
                     );
                     api.original(&lib.account, &id)?
@@ -665,12 +702,23 @@ fn run(
                         .context("This clip is no longer available")?
                         .clone()
                 };
-                let total = source.size;
-                let phase = transfer::Phase::Downloading(source.id);
-                downloads::save(api, &lib, &source, |p, done, rate| {
+                if let Some(dir) = folder {
+                    ensure!(
+                        lib.downloads.is_none(),
+                        "Download folder changed. Try again."
+                    );
+                    lib.downloads = Some(destination(&lib, &dir)?);
+                    lib.save(&path)?;
+                }
+                let clip_id = source.id;
+                let phase = transfer::Phase::Downloading(clip_id);
+                downloads::save(api, &lib, &source, &media, |p, done, total, rate| {
                     ensure!(!interrupted(), "Sync interrupted");
                     let path = p.to_owned();
                     app.update(move |s, _| {
+                        if s.browser.saving == Some(clip_id) {
+                            s.browser.saving = None;
+                        }
                         s.progress = Some(Progress {
                             path,
                             total,
@@ -686,9 +734,14 @@ fn run(
             match result {
                 Ok((p, record)) => {
                     scan.clips.insert(p.clone(), record.stamp);
-                    lib.finish(p, record, None);
+                    if media == Media::Original {
+                        lib.finish(p, record, None);
+                        incoming.transferred(&id);
+                    } else {
+                        lib.cuts.insert(p, record.stamp);
+                        incoming.error.clear();
+                    }
                     lib.save(&path)?;
-                    incoming.transferred(&id, manual);
                     files_changed = true;
                 }
                 Err(e) if e.is::<SessionExpired>() => {
@@ -708,7 +761,7 @@ fn run(
             }
             app.update(move |s, _| {
                 s.progress = None;
-                s.restores.remove(&id);
+                s.pending_saves.remove(&id);
                 if refresh && let Some(monitor) = &s.monitor {
                     monitor.refresh(id);
                 }
@@ -720,6 +773,11 @@ fn run(
             let rx = snapshots
                 .get_or_insert_with(|| recent::start(a.clone(), app.clone(), lib.metadata.clone()));
             if let Some(cache) = rx.try_iter().last() {
+                for (id, meta) in &cache {
+                    if meta.unavailable {
+                        incoming.catalogue.forget(id);
+                    }
+                }
                 lib.update_metadata(cache);
                 lib.save(&path)?;
             }
@@ -751,18 +809,18 @@ fn run(
             account: lib.account.clone(),
             signed_in: lib.signed_in,
             downloads: lib.downloads.clone(),
+            library: lib.library,
             ..Library::default()
         };
         if api.is_none() {
             snapshot.running = false;
         }
         let connected = api.is_some();
-        let server_only = if connected && lib.downloads.is_some() {
-            incoming.catalogue.missing(&lib, &scan)
+        let catalogue = if connected && lib.library.is_some() {
+            incoming.catalogue.rows(&lib, &scan)
         } else {
-            Vec::new()
+            None
         };
-        let pending_downloads = incoming.pending;
         let message = if error.is_empty() && connected && !incoming.error.is_empty() {
             incoming.error.clone()
         } else if error.is_empty() && skipped > 0 {
@@ -774,11 +832,13 @@ fn run(
             if s.lib.instance != snapshot.instance {
                 s.url = rune::TextEdit::new(&snapshot.instance);
             }
-            if !connected
-                && (matches!(s.page, crate::Page::ServerOnly | crate::Page::TwoWay)
-                    || (s.folder.is_some() && s.folder == s.lib.downloads))
-            {
-                s.navigate(crate::Page::Folders);
+            if !connected || snapshot.library.is_none() {
+                if s.page == crate::Page::Downloads
+                    || (s.folder.is_some() && s.folder == s.lib.downloads)
+                {
+                    s.navigate(crate::Page::Folders);
+                }
+                s.clear_browser();
             }
             s.lib = snapshot;
             if s.connected != connected {
@@ -788,8 +848,7 @@ fn run(
                 s.games.reset();
             }
             if !connected {
-                s.username.clear();
-                s.restores.clear();
+                s.user = Default::default();
                 s.reuploads.clear();
                 s.storage = recent::Storage::default();
                 s.monitor = None;
@@ -798,8 +857,8 @@ fn run(
                 }
             }
             s.connected = connected;
-            s.server_only = server_only;
-            s.pending_downloads = pending_downloads;
+            s.browser.rows = catalogue;
+            s.browser.filter();
             s.folders = folders;
             if let Some(files) = files {
                 s.files = files;
@@ -828,7 +887,7 @@ mod tests {
             } else {
                 assert!(matches!(
                     jobs.next(),
-                    Some(Job::Download { manual: false, .. })
+                    Some(Job::Download { request: None, .. })
                 ));
             }
         }
@@ -838,6 +897,123 @@ mod tests {
         assert!(matches!(jobs.next(), Some(Job::Download {id, ..}) if id == "a"));
         assert!(matches!(jobs.next(), Some(Job::Download {id, ..}) if id == "b"));
         assert!(jobs.is_empty());
+    }
+
+    /// Deliver one request to the real worker, then close the queue before
+    /// its next timed scan. No keyring, window or automatic transfers.
+    fn process(dir: &Path, api: Api, request: Request) -> Result<Library> {
+        let app = rune::App::new(rune::AppSpec::new(
+            "Test",
+            (1., 1.),
+            State::default,
+            crate::ui::view,
+        ));
+        let (tx, rx) = mpsc::channel();
+        let version = u64::from(matches!(request, Request::Control(_)));
+        tx.send(request).unwrap();
+        drop(tx);
+        run(
+            &app.handle(),
+            rx,
+            Arc::new(AtomicU64::new(version)),
+            dir,
+            Some(api),
+        )?;
+        Library::load(&dir.join("library.json"))
+    }
+
+    #[test]
+    fn first_save_while_paused_remembers_the_folder_without_turning_on_the_archive() -> Result<()> {
+        use tiny_http::{Header, Response};
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let dest = dir.canonicalize()?.join("Saved");
+        std::fs::create_dir(&dest)?;
+        let (mut api, server) = crate::api::tests::test_api();
+        api.access = Access::Library;
+        let id = uuid::Uuid::new_v4().to_string();
+        let clip = serde_json::json!({
+            "id": id, "authorId": "owner", "status": "ready", "privacy": "private",
+            "title": "Overtime", "updatedAt": "2026-12-01T10:12:34Z",
+            "mediaKind": "video", "sourceContentType": "video/mp4", "sourceSizeBytes": 8,
+            "trimStartMs": 0, "sourceVersion": "changed"
+        });
+        let owner = std::thread::spawn(move || {
+            for (endpoint, bytes) in [("source", "cut"), ("original", "original")] {
+                let next = || {
+                    server
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap()
+                        .unwrap()
+                };
+                next()
+                    .respond(Response::from_string(clip.to_string()))
+                    .unwrap();
+                let req = next();
+                assert!(req.url().ends_with(endpoint));
+                req.respond(
+                    Response::from_data(bytes.as_bytes())
+                        .with_header(Header::from_bytes("Content-Type", "video/mp4").unwrap())
+                        .with_header(Header::from_bytes("ETag", "\"src-changed\"").unwrap()),
+                )
+                .unwrap();
+            }
+        });
+        Library {
+            library: Some(LibraryMode::OnDemand),
+            signed_in: true,
+            account: "owner".into(),
+            ..Default::default()
+        }
+        .save(&dir.join("library.json"))?;
+        let lib = process(
+            dir,
+            api.clone(),
+            Request::Download(id.clone(), Media::Cut("changed".into()), Some(dest.clone())),
+        )?;
+        assert_eq!(lib.downloads.as_ref(), Some(&dest));
+        assert!(lib.uploads.is_empty() && !lib.archive() && !lib.running);
+        let cut = lib.cuts.keys().next().unwrap();
+        assert_eq!(std::fs::read(cut)?, b"cut");
+        let saved = process(
+            dir,
+            api,
+            Request::Download(id.clone(), Media::Original, None),
+        )?;
+        assert!(!saved.running && !saved.has_folders());
+        let (path, record) = saved.uploads.iter().next().unwrap();
+        assert_eq!(record.id, id);
+        assert!(record.synced.is_some());
+        assert_eq!(std::fs::read(path)?, b"original");
+        assert_eq!(saved.cuts, lib.cuts);
+        owner.join().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_the_archive_works_with_an_unmounted_drive() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let dest = dir.join("Offline");
+        let (mut api, _server) = crate::api::tests::test_api();
+        api.access = Access::Library;
+        Library {
+            library: Some(LibraryMode::KeepOriginals),
+            downloads: Some(dest.clone()),
+            running: true,
+            signed_in: true,
+            ..Default::default()
+        }
+        .save(&dir.join("library.json"))?;
+        let saved = process(
+            dir,
+            api,
+            Request::Control(Command::Downloads(dest.clone(), false)),
+        )?;
+        assert_eq!(saved.library, Some(LibraryMode::OnDemand));
+        assert_eq!(saved.downloads, Some(dest));
+        assert!(!saved.running);
+        Ok(())
     }
 
     /// Answers like Funkbild and remembers the titles it was asked to store.

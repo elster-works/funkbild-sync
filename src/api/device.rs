@@ -35,24 +35,22 @@ const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     Upload,
-    TwoWay,
+    Library,
 }
 
 impl Access {
-    pub fn for_downloads(enabled: bool) -> Self {
-        if enabled { Self::TwoWay } else { Self::Upload }
+    pub fn for_library(enabled: bool) -> Self {
+        if enabled { Self::Library } else { Self::Upload }
     }
 
     pub fn for_sign_in(server: &str, lib: &crate::library::Library) -> Self {
-        Self::for_downloads(
-            lib.downloads.is_some() && origin(server).is_ok_and(|s| s == lib.instance),
-        )
+        Self::for_library(lib.library.is_some() && origin(server).is_ok_and(|s| s == lib.instance))
     }
 
     pub(super) fn permissions(self) -> &'static [&'static str] {
         match self {
             Self::Upload => &[DRAFT_PERMISSION],
-            Self::TwoWay => &[READ_PERMISSION, DRAFT_PERMISSION],
+            Self::Library => &[READ_PERMISSION, DRAFT_PERMISSION],
         }
     }
 
@@ -65,8 +63,7 @@ impl Access {
             }),
             match self {
                 Self::Upload => "Reconnect to Funkbild to grant draft-only access.",
-                Self::TwoWay =>
-                    "Approve only read access and private draft uploads for two-way sync.",
+                Self::Library => "Approve only read access and private draft uploads for Library.",
             }
         );
         let expiry =
@@ -77,9 +74,13 @@ impl Access {
     }
 
     // Keep an existing session usable until the worker has saved the new mode.
-    // Upload-only sessions retain the original keyring entry.
+    // Reuse the legacy keyring suffix so existing downloaders stay connected.
     fn entry(self, origin: &str, account: &str) -> Result<keyring::Entry> {
-        let suffix = if self == Self::TwoWay { "/two-way" } else { "" };
+        let suffix = if self == Self::Library {
+            "/two-way"
+        } else {
+            ""
+        };
         Ok(keyring::Entry::new(
             "Funkbild Sync",
             &format!("{origin}/{account}{suffix}"),
@@ -87,10 +88,22 @@ impl Access {
     }
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Account {
     pub id: String,
     pub username: String,
+    pub display_name: Option<String>,
+}
+
+impl Account {
+    pub fn name(&self) -> &str {
+        self.display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&self.username)
+    }
 }
 
 pub(super) fn origin(input: &str) -> Result<String> {
@@ -380,10 +393,10 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(Access::for_sign_in(server, &lib), Access::Upload);
-        lib.downloads = Some("originals".into());
+        lib.library = Some(crate::LibraryMode::OnDemand);
         assert_eq!(
             Access::for_sign_in(" https://clips.example/ ", &lib),
-            Access::TwoWay
+            Access::Library
         );
         assert_eq!(
             Access::for_sign_in("https://other.example", &lib),
@@ -396,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn two_way_grants_require_both_permissions_and_nothing_more() {
+    fn library_grants_require_both_permissions_and_nothing_more() {
         let session =
             |permissions| json!({"permissions":permissions, "expiresAt":"2099-01-01T00:00:00Z"});
         for value in [
@@ -404,7 +417,7 @@ mod tests {
             json!([READ_PERMISSION, DRAFT_PERMISSION]),
         ] {
             let grant = session(value);
-            assert!(Access::TwoWay.validate(&grant).is_ok());
+            assert!(Access::Library.validate(&grant).is_ok());
             assert!(Access::Upload.validate(&grant).is_err());
         }
         for value in [
@@ -416,7 +429,7 @@ mod tests {
             json!(["clips:upload", READ_PERMISSION]),
             Value::Null,
         ] {
-            assert!(Access::TwoWay.validate(&session(value)).is_err());
+            assert!(Access::Library.validate(&session(value)).is_err());
         }
     }
 
@@ -567,7 +580,7 @@ mod tests {
     fn introspection_requires_an_unexpired_draft_only_device() {
         let (api, fixture) = test_api();
         let server = std::thread::spawn(move || {
-            let valid = json!({"kind":"device", "user":{"id":Uuid::new_v4().to_string(),"username":"player"},
+            let valid = json!({"kind":"device", "user":{"id":Uuid::new_v4().to_string(),"username":"player","displayName":"Alex Walker"},
                 "permissions":[DRAFT_PERMISSION],"expiresAt":"2099-01-01T00:00:00Z"});
             for (field, value) in [
                 ("extra", json!(true)),
@@ -588,7 +601,9 @@ mod tests {
                     .unwrap();
             }
         });
-        assert_eq!(api.account().unwrap().username, "player");
+        let account = api.account().unwrap();
+        assert_eq!(account.username, "player");
+        assert_eq!(account.name(), "Alex Walker");
         assert!(api.account().unwrap_err().to_string().contains("device"));
         for _ in 0..4 {
             assert!(

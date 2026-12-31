@@ -148,7 +148,9 @@ pub fn log(lib: &Library, scan: &Scan, uploads: &Uploads, incoming: &Incoming) -
             },
         });
     }
-    if let Some(dir) = &lib.downloads {
+    if let Some(dir) = &lib.downloads
+        && lib.archive()
+    {
         for id in incoming.catalogue.pending(lib) {
             let Some(source) = incoming.catalogue.get(&id) else {
                 continue;
@@ -156,9 +158,9 @@ pub fn log(lib: &Library, scan: &Scan, uploads: &Uploads, incoming: &Incoming) -
             let id = id.to_string();
             let failure = incoming.failed.get(&id);
             place(Entry {
-                path: dir.join(downloads::filename(source, 1)),
+                path: dir.join(downloads::filename(source, &crate::api::Media::Original, 1)),
                 stamp: Stamp {
-                    size: source.size,
+                    size: source.clip.original_size().expect("eligible original"),
                     modified: SystemTime::UNIX_EPOCH,
                 },
                 at: None,
@@ -187,6 +189,14 @@ pub fn log(lib: &Library, scan: &Scan, uploads: &Uploads, incoming: &Incoming) -
             download: r.original.is_some() && r.dedup_key.is_none(),
             outcome: Outcome::Done,
         })
+        .chain(lib.cuts.iter().map(|(path, stamp)| Entry {
+            path: path.clone(),
+            stamp: *stamp,
+            at: Some(stamp.modified),
+            remote: None,
+            download: true,
+            outcome: Outcome::Done,
+        }))
         .chain(
             lib.skipped
                 .iter()
@@ -250,14 +260,18 @@ impl State {
     pub fn stage(&self, entry: &Entry) -> Stage {
         let id = entry.remote.as_ref().map(|r| r.id.as_str());
         let reupload = id.is_some_and(|id| self.reuploads.contains(id));
+        let save = id.and_then(|id| self.pending_saves.get(id));
         let running = self.progress.as_ref().filter(|p| match p.phase {
-            Phase::Downloading(clip) => id == Some(clip.to_string().as_str()),
+            Phase::Downloading(clip) => {
+                !matches!(save, Some(crate::api::Media::Cut(_)))
+                    && id == Some(clip.to_string().as_str())
+            }
             _ => p.path == entry.path && (entry.outcome != Outcome::Done || reupload),
         });
         match (running, &entry.outcome) {
             (Some(_), Outcome::Skipped) => Stage::Stopping,
             (Some(p), _) => Stage::Running(p.phase),
-            _ if reupload || id.is_some_and(|id| self.restores.contains(id)) => Stage::Queued,
+            _ if reupload || matches!(save, Some(crate::api::Media::Original)) => Stage::Queued,
             (None, Outcome::Queued(_)) => Stage::Queued,
             (None, Outcome::Failed(_)) => Stage::Failed,
             (None, Outcome::Skipped) => Stage::Skipped,
@@ -358,6 +372,9 @@ impl State {
 
     /// Recordings in the open folder that nothing will upload on its own.
     pub fn left_here(&self) -> Vec<(PathBuf, u64)> {
+        if self.folder.is_some() && self.folder == self.lib.downloads {
+            return Vec::new();
+        }
         let handled: HashSet<_> = self
             .activity
             .iter()
@@ -446,12 +463,8 @@ impl State {
     }
 
     pub fn restore_clip(&mut self, id: &str) {
-        if self.connected
-            && self.lib.downloads.is_some()
-            && self.restores.insert(id.to_owned())
-            && let Some(worker) = &self.worker
-        {
-            worker.restore(id.to_owned());
+        if self.connected && self.lib.library.is_some() && self.lib.downloads.is_some() {
+            self.queue_media(id.to_owned(), crate::api::Media::Original, None);
         }
     }
 

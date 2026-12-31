@@ -38,6 +38,8 @@ pub enum Command {
 }
 enum Request {
     Control(Command),
+    #[cfg(test)]
+    WhenIdle(mpsc::Sender<()>),
     Reupload(PathBuf, String),
     Download(String, Media, Option<PathBuf>),
     Upload(Vec<PathBuf>),
@@ -183,14 +185,29 @@ fn run(
     if lib.signed_in {
         app.update(move |s, _| s.metadata = initial);
     }
+    #[cfg(test)]
+    let mut idle = Vec::<mpsc::Sender<()>>::new();
     loop {
         let wait = if queue.is_empty() {
             deadline.saturating_duration_since(Instant::now())
         } else {
             Duration::ZERO
         };
+        // A control can schedule a scan without running it immediately. Only
+        // acknowledge test callers once that scan and its transfers have drained.
+        #[cfg(test)]
+        if !wait.is_zero() {
+            for sender in idle.drain(..) {
+                let _ = sender.send(());
+            }
+        }
         let job = match rx.recv_timeout(wait) {
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            #[cfg(test)]
+            Ok(Request::WhenIdle(sender)) => {
+                idle.push(sender);
+                continue;
+            }
             Ok(Request::Reupload(path, id)) => Some(Job::Upload(path, Some(id))),
             Ok(Request::Download(id, media, folder)) => Some(Job::Download {
                 id,
@@ -1005,8 +1022,14 @@ mod tests {
     }
 
     /// Answers like Funkbild and remembers the titles it was asked to store.
-    fn funkbild(server: tiny_http::Server, asked: mpsc::Sender<String>, full: Arc<AtomicU64>) {
+    fn funkbild(
+        server: tiny_http::Server,
+        asked: mpsc::Sender<String>,
+        full: Arc<AtomicU64>,
+        release_part: mpsc::Receiver<()>,
+    ) {
         let mut titles = std::collections::HashMap::<String, String>::new();
+        let mut first_part = Some(release_part);
         for mut req in server.incoming_requests() {
             let url = req.url().to_owned();
             let id = url.split('/').nth(4).unwrap_or_default().to_owned();
@@ -1031,9 +1054,12 @@ mod tests {
                         "ticket": {"chunkSizeBytes": 4, "uploadedParts": []}})
                 }
             } else {
-                if titles.get(&id).is_some_and(|t| t == "long") && url.contains("/parts/") {
+                if titles.get(&id).is_some_and(|t| t == "long")
+                    && url.contains("/parts/")
+                    && let Some(release) = first_part.take()
+                {
                     asked.send("part".into()).unwrap();
-                    std::thread::sleep(Duration::from_millis(150));
+                    release.recv_timeout(Duration::from_secs(10)).unwrap();
                 }
                 clip(&id)
             };
@@ -1062,7 +1088,8 @@ mod tests {
         let (asked, titles) = mpsc::channel();
         let full = Arc::new(AtomicU64::new(1));
         let quota = full.clone();
-        std::thread::spawn(move || funkbild(server, asked, quota));
+        let (release, release_part) = mpsc::channel();
+        std::thread::spawn(move || funkbild(server, asked, quota, release_part));
         let app = rune::App::new(rune::AppSpec::new(
             "Test",
             (1., 1.),
@@ -1078,76 +1105,73 @@ mod tests {
         let handle = app.handle();
         let dir = base.clone();
         let running = std::thread::spawn(move || run(&handle, rx, version, &dir, Some(api)));
-        let next = || titles.recv_timeout(Duration::from_secs(10)).unwrap();
-        let quiet = || titles.recv_timeout(Duration::from_millis(700)).is_err();
-        // The worker saves before its next step, so wait for the file.
-        let saved = |check: &dyn Fn(&Library) -> bool| {
-            for _ in 0..200 {
-                if Library::load(&base.join("library.json")).is_ok_and(|lib| check(&lib)) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            panic!("The library never reached the expected state");
+        let idle = || -> Result<Library> {
+            let (tx, rx) = mpsc::channel();
+            worker.tx.send(Request::WhenIdle(tx)).unwrap();
+            rx.recv_timeout(Duration::from_secs(10))
+                .context("Worker did not become idle")?;
+            Library::load(&base.join("library.json"))
         };
-        let done = |name: &str| {
-            let path = clip(name);
-            saved(&|lib| lib.uploads.get(&path).is_some_and(|r| r.synced.is_some()));
+        let done = |name: &str| -> Result<Library> {
+            let lib = idle()?;
+            assert!(lib.uploads[&clip(name)].synced.is_some(), "{name}");
+            Ok(lib)
         };
-        // Pressing play scans right away. A recording has to look the same twice.
-        let scan_twice = || {
+        let observed = || titles.try_iter().collect::<Vec<_>>();
+        // Back-to-back play commands can coalesce into one scan. Wait for
+        // the first observation before requesting the stability check.
+        let scan_twice = || -> Result<()> {
             worker.send(Command::Running(true));
-            std::thread::sleep(Duration::from_millis(150));
+            idle()?;
             worker.send(Command::Running(true));
+            Ok(())
         };
 
         // Only what gets recorded after the switch goes up by itself.
         worker.send(Command::Running(false));
         worker.send(Command::Toggle(root.clone()));
-        scan_twice();
-        assert!(quiet());
+        scan_twice()?;
+        assert!(idle()?.skipped.contains_key(&clip("old")));
+        assert!(observed().is_empty());
         std::fs::write(clip("new"), "new recording")?;
-        scan_twice();
-        assert_eq!(next(), "new");
-        done("new");
-        assert!(quiet());
+        scan_twice()?;
+        done("new")?;
+        assert_eq!(observed(), ["new"]);
 
         // An explicit upload goes ahead while sync is paused.
         worker.send(Command::Running(false));
         worker.upload(vec![clip("old")]);
-        assert_eq!(next(), "old");
-        done("old");
-        saved(&|lib| lib.requested.is_empty() && lib.skipped.is_empty() && !lib.running);
+        let lib = done("old")?;
+        assert_eq!(observed(), ["old"]);
+        assert!(lib.requested.is_empty() && lib.skipped.is_empty() && !lib.running);
 
         // One rejected recording neither repeats nor holds up the others.
         std::fs::write(clip("small"), "small")?;
-        std::thread::sleep(Duration::from_millis(20));
         std::fs::write(clip("huge"), "huge recording")?;
-        scan_twice();
-        let mut order = [next(), next()];
+        scan_twice()?;
+        done("small")?;
+        let mut order = observed();
         order.sort();
         assert_eq!(order, ["huge", "small"]);
-        done("small");
-        assert!(quiet());
         full.store(0, Ordering::SeqCst);
         worker.upload(vec![clip("huge")]);
-        assert_eq!(next(), "huge");
-        done("huge");
+        done("huge")?;
+        assert_eq!(observed(), ["huge"]);
 
         // Stop leaves the recording alone, and Upload carries on later.
         std::fs::write(clip("long"), "0123456789012345678901234567890123456789")?;
-        scan_twice();
-        assert_eq!((next(), next()), ("long".into(), "part".into()));
+        scan_twice()?;
+        assert_eq!(titles.recv_timeout(Duration::from_secs(10))?, "long");
+        assert_eq!(titles.recv_timeout(Duration::from_secs(10))?, "part");
         worker.skip(clip("long"), true);
-        saved(&|lib| lib.skipped.contains_key(&clip("long")));
-        while titles.recv_timeout(Duration::from_millis(500)).is_ok() {}
-        scan_twice();
-        assert!(quiet());
-        let sent = Library::load(&base.join("library.json"))?.uploads[&clip("long")].sent;
-        assert!(sent > 0 && sent < 40, "Sent {sent}");
+        release.send(())?;
+        assert!(idle()?.skipped.contains_key(&clip("long")));
+        scan_twice()?;
+        assert_eq!(idle()?.uploads[&clip("long")].sent, 4);
+        assert!(observed().is_empty());
         worker.upload(vec![clip("long")]);
-        assert_eq!(next(), "long");
-        done("long");
+        done("long")?;
+        assert_eq!(observed(), ["long"]);
         drop(worker);
         running.join().unwrap()
     }

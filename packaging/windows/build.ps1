@@ -1,4 +1,9 @@
 #Requires -Version 7.3
+param(
+    [switch]$TestOnly,
+    [ValidateRange('Positive')][int]$Jobs = 1
+)
+
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Set-Location "$PSScriptRoot/../.."
@@ -15,22 +20,36 @@ $stage = New-Item -ItemType Directory -Force target/windows
 $ffmpeg = '8.1.2'
 $build = "ffmpeg-$ffmpeg-essentials_build"
 $archive = "$build.zip"
-$zip = "$stage\$archive"
+$zip = "$stage/$archive"
 $sha = 'db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec'
 if (!(Test-Path $zip) -or (Get-FileHash $zip).Hash -ne $sha) {
     Invoke-WebRequest "https://github.com/GyanD/codexffmpeg/releases/download/$ffmpeg/$archive" -OutFile $zip
 }
 if ((Get-FileHash $zip).Hash -ne $sha) { throw 'Unexpected FFmpeg archive digest' }
-Expand-Archive $zip -DestinationPath "$stage\unpacked" -Force
-$root = "$stage\unpacked\$build"
-Copy-Item "$root\bin\ffmpeg.exe" $stage -Force
-Copy-Item "$root\LICENSE" "$stage\ffmpeg-license.txt" -Force
-Copy-Item "$root\README.txt" "$stage\ffmpeg-readme.txt" -Force
+$files = @{ 'bin/ffmpeg.exe' = 'ffmpeg.exe' }
+if (!$TestOnly) {
+    $files['LICENSE'] = 'ffmpeg-license.txt'
+    $files['README.txt'] = 'ffmpeg-readme.txt'
+}
+$bundle = [IO.Compression.ZipFile]::OpenRead($zip)
+try {
+    foreach ($file in $files.Keys) {
+        [IO.Compression.ZipFileExtensions]::ExtractToFile(
+            $bundle.GetEntry("$build/$file"), "$stage/$($files[$file])", $true)
+    }
+} finally {
+    $bundle.Dispose()
+}
 $env:PATH = "$stage;$env:PATH"
 ffmpeg.exe -version
 # Link the MSVC runtime into the app. An explicit target keeps these flags off host build tools.
 $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static"
-cargo test --target $target --release --locked -j 1
+if ($TestOnly) {
+    # Debug assertions enable the headless UI tests.
+    cargo test --target $target --locked -j $Jobs
+    return
+}
+cargo test --target $target --release --locked -j $Jobs
 
 # Pass the compiled resources only to the final executable.
 $sdk = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10
@@ -39,7 +58,7 @@ if (!$rc) { throw 'Install the Windows SDK resource compiler' }
 (Get-Content -Raw "$PSScriptRoot\app.rc").Replace('APP_VERSION_NUM', ($version.Replace('.', ',') + ',0')).Replace('APP_VERSION', "`"$version`"") |
     Set-Content "$stage\app.rc" -Encoding ascii
 & $rc.FullName /nologo /fo "$stage\app.res" "$stage\app.rc"
-cargo rustc --target $target --release --locked -j 1 --bin funkbild-sync -- -C "link-arg=$stage\app.res"
+cargo rustc --target $target --release --locked -j $Jobs --bin funkbild-sync -- -C "link-arg=$stage\app.res"
 $exe = Get-Item "target/$target/release/funkbild-sync.exe"
 if ($exe.VersionInfo.ProductVersion -ne $version) { throw 'Missing app version resource' }
 

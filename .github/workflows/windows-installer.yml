@@ -2,22 +2,31 @@ name: Windows installer
 
 on:
   pull_request:
-    paths-ignore: &unrelated
+    paths:
+      - 'packaging/windows/**'
+      - 'assets/icon.ico'
+      - 'assets/fonts/MonaSans-LICENSE.txt'
+      - 'LICENSE'
+      - 'build.rs'
+      - '.cargo/**'
+      - '.github/actions/windows-rust/**'
+      - '.github/workflows/windows-installer.yml'
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore:
       - '**.md'
       - 'docs/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.github/dependabot.yml'
       - '.github/workflows/brand.yml'
+      - '.github/workflows/windows-tests.yml'
       - '.gitignore'
       - 'brand.json'
       - 'flake.nix'
       - 'flake.lock'
       - 'packaging/nix/**'
       - 'scripts/sync-brand.py'
-  push:
-    branches: [main]
-    tags: ['v*']
-    paths-ignore: *unrelated
   workflow_dispatch:
 
 permissions:
@@ -35,17 +44,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: ./.github/actions/windows-rust
       - name: Install NSIS
         run: |
           if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
             choco install nsis -y --no-progress
           }
       - name: Test and package Funkbild Sync
-        run: ./packaging/windows/build.ps1
+        run: ./packaging/windows/build.ps1 -Jobs 2
       - name: Check silent installation and removal
         run: |
           $setup = Get-Item target/Funkbild-Sync-*-x64-setup.exe
@@ -67,5 +73,6 @@ jobs:
         with:
           name: funkbild-sync-windows-x64
           path: target/Funkbild-Sync-*-x64-setup.exe
+          compression-level: 0
           if-no-files-found: error
           retention-days: 14

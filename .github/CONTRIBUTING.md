@@ -45,13 +45,15 @@ The two ignored Rust tests need a [Funkbild](https://github.com/elster-works/fun
 
 ## Build the Windows installer
 
-Use PowerShell 7.3 or later, stable x64 MSVC Rust, Visual Studio C++ Build Tools, the Windows SDK and NSIS 3 in its default location.
+Use PowerShell 7.3 or later, x64 MSVC Rust, Visual Studio C++ Build Tools and the Windows SDK. To build the installer, install NSIS 3 in its default location.
 
-```powershell
-./packaging/windows/build.ps1
-```
+Run `./packaging/windows/build.ps1 -TestOnly` for the unit and headless UI tests. Run `./packaging/windows/build.ps1` for release tests and the installer. Both commands verify the bundled FFmpeg download.
 
-The script verifies the FFmpeg archive, runs release tests and embeds the app icon and version. It writes `target/Funkbild-Sync-<version>-x64-setup.exe`. The [Windows workflow](workflows/windows-installer.yml) also installs and uninstalls it silently and checks the shortcut, registry entry, licenses and FFmpeg.
+The script embeds the icon and version in the app and writes `target/Funkbild-Sync-<version>-x64-setup.exe`. The [installer workflow](workflows/windows-installer.yml) checks silent installation, the shortcut, registry entry, licenses, FFmpeg and removal.
+
+Pull requests that change the app or its dependencies run [Windows tests](workflows/windows-tests.yml). Changes to Windows packaging or its inputs also trigger the installer workflow. On `main`, app changes run both workflows in parallel so later pull requests can reuse the debug cache. Version tags (`v*`) build the installer. You can also run either workflow manually.
+
+Windows CI compiles with two parallel Cargo jobs. The script defaults to one locally. Both workflows share the [Windows Rust toolchain pin](actions/windows-rust/action.yml).
 
 ## Send a pull request
 

@@ -1,6 +1,6 @@
 //! Recent clips: a grid of pictures in the window, a short list in the tray.
 use super::clips::{clip_time, clip_url, recent_title};
-use super::icons::{CHECK, LINK};
+use super::icons::{CHECK, CLIPS, LINK};
 use super::primitives::{flex, scroll_list, txt};
 use super::{Palette, name};
 use crate::{State, recent};
@@ -72,13 +72,20 @@ impl State {
 }
 
 impl Palette {
+    fn empty_history(&self, s: &State) -> El {
+        let (title, detail) = s.nothing_recent();
+        if detail.is_empty() {
+            return self.empty(title, detail);
+        }
+        self.introduction(&CLIPS, title, detail, None)
+    }
+
     pub(super) fn recent_grid(&self, s: &State, intro: Option<El>) -> El {
         let entries = s.entries(false);
-        let mut list = scroll_list("history");
         if entries.is_empty() {
-            let (title, detail) = s.nothing_recent();
-            return list.center().child(self.empty(title, detail));
+            return self.empty_history(s);
         }
+        let mut list = scroll_list("history");
         if let Some(intro) = intro {
             list = list.gap(14.).child(intro).child(self.line());
         }
@@ -177,8 +184,7 @@ impl Palette {
             if s.sign_in.is_some() {
                 return list;
             }
-            let (title, detail) = s.nothing_recent();
-            return list.center().child(self.empty(title, detail).px(24.));
+            return self.empty_history(s).px(24.);
         }
         // Dates stay in one column when only some clips have a link to copy.
         let links = entries

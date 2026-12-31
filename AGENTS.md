@@ -143,12 +143,12 @@ target/debug/funkbild-sync --scene connect --snap /tmp/connection.png
 To drive the real app from a script, start a debug build with `RUNE_INSPECT_SOCKET=app.sock` and send it JSON-RPC lines such as `{"jsonrpc":"2.0","id":1,"method":"snap","params":{"path":"/tmp/live.png"}}`. Set `HOME` to an empty folder to keep it away from your own library.
 
 Available `--scene` names:
-- Main views: `folders`, `files`, `recent`, `single`, `no-folders`, `removing`, `paused`, `sync-off`, `upload-all`
+- Main views: `folders`, `files`, `recent`, `no-clips`, `single`, `no-folders`, `removing`, `paused`, `sync-off`, `upload-all`
 - Activity: `activity`, `light-activity`, `activity-failed`, `activity-search`, `no-activity`, `failed`, `failed-tray`
 - Error states include `error`, `error-tray`, and `sign-in-error`.
 - Library and download scenes include `connect-library`, `empty-library`, `library`, `light-library`, `library-detail`, `save-clip`, `library-error`, `archive`, `reconnect-library`, `downloads`, `light-downloads`, `restore`, `downloading`, `downloading-tray`
 - Transfers & search: `upload`, `upload-tray`, `upload-history`, `finished-tray`, `game-search`
-- Tray & account: `tray`, `recent-tray`, `connect`, `reconnect`, `reconnect-tray`, `waiting`, `waiting-tray`, `connected`, `library-account`, `quota`, `unlimited`
+- Tray & account: `tray`, `recent-tray`, `no-clips-tray`, `connect`, `reconnect`, `reconnect-tray`, `waiting`, `waiting-tray`, `connected`, `library-account`, `quota`, `unlimited`
 - Light theme: `light`, `light-recent`, `light-tray`, `light-connect`, `light-account`
 
 Set `SYNC_PREVIEW_FILE=/path/to/video.mp4` when rendering `files`, `library`, `recent`, `recent-tray`, `restore`, `upload`, `upload-tray`, `upload-history`, or `finished-tray` to populate thumbnails using real FFmpeg preview extraction. Separate several videos with `:`.

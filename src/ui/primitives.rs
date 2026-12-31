@@ -171,8 +171,13 @@ impl Palette {
             .w_full()
             .max_w(368.)
             .items_center()
-            .gap(if short { 14. } else { 18. })
-            .children((!short).then(|| icon(picture, 64.).color(self.faint).a11y_hidden()))
+            .gap(if short { 8. } else { 18. })
+            .child(
+                icon(picture, if short { 40. } else { 64. })
+                    .key("intro-icon")
+                    .color(self.faint)
+                    .a11y_hidden(),
+            )
             .child(words)
             .children(actions);
         // Spacers collapse when a notice leaves little room for the prompt.

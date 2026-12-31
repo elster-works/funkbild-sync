@@ -24,7 +24,7 @@ browse --scene files --size 760x500 --script tests/browse.json --frames 60 --eve
 LIST
     for scene in connect light-connect sign-in-error waiting no-folders sync-off single paused removing error \
         recent light-recent game-search reconnect reconnect-library quota unlimited connect-library library-error \
-        connected light-account library-account empty-library \
+        connected light-account library-account no-clips empty-library \
         activity light-activity activity-failed failed activity-search no-activity upload-all \
         archive downloads light-downloads restore library light-library library-detail save-clip upload downloading; do
         echo "$scene --scene $scene --size 760x500 --snap"
@@ -34,7 +34,7 @@ LIST
         echo "${scene}-narrow --scene $scene --size 360x360 --snap"
     done
     for scene in tray light-tray recent-tray upload-tray finished-tray reconnect-tray waiting-tray error-tray failed-tray \
-        downloading-tray; do
+        downloading-tray no-clips-tray; do
         echo "$scene --scene $scene --size 374x370 --snap"
     done
 }

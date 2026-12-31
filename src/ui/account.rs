@@ -280,42 +280,26 @@ impl Palette {
             );
         }
         let name = s.user.name();
-        let mut identity = row().gap(7.).center_y().child(
+        let mut identity = col().grow(1.).min_w(0.).gap(3.).child(
             txt(name, 15., 600., self.fg)
                 .key("username")
-                .min_w(0.)
-                .shrink()
                 .truncate()
                 .help_when_truncated(name),
         );
         if name != s.user.username {
             let handle = format!("@{}", s.user.username);
-            identity = identity.child(
-                self.small(&handle)
-                    .min_w(0.)
-                    .shrink()
-                    .truncate()
-                    .help_when_truncated(handle),
-            );
+            identity = identity.child(self.hint(&handle).truncate().help_when_truncated(handle));
         }
-        let access = if s.lib.library.is_some() {
-            "Uploads and Library"
-        } else {
-            "Uploads only"
-        };
         col()
             .px(14.)
             .py(14.)
             .gap(14.)
             .child(
-                row().gap(12.).center_y().child(self.avatar(s, 40.)).child(
-                    col()
-                        .grow(1.)
-                        .min_w(0.)
-                        .gap(3.)
-                        .child(identity)
-                        .child(self.hint(access).help("Access granted to Funkbild Sync")),
-                ),
+                row()
+                    .gap(12.)
+                    .center_y()
+                    .child(self.avatar(s, 40.))
+                    .child(identity),
             )
             .child(
                 col()

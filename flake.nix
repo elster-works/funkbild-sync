@@ -11,8 +11,7 @@
         f:
         lib.genAttrs [ "x86_64-linux" "aarch64-darwin" ] (system: f nixpkgs.legacyPackages.${system});
 
-      # Rune loads these at runtime on Linux. On macOS it only needs system
-      # frameworks, which come with the SDK in stdenv.
+      # Rune loads these at runtime on Linux.
       libraries =
         pkgs:
         lib.optionals pkgs.stdenv.hostPlatform.isLinux (
@@ -28,7 +27,10 @@
             vulkan-loader
             wayland
           ]
-        );
+        )
+        # AppKit selects the window controls by linked SDK. Keep the existing
+        # deployment target so older Macs still get their own native controls.
+        ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin pkgs.apple-sdk_27;
     in
     {
       packages = eachSystem (pkgs: rec {

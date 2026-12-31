@@ -159,12 +159,13 @@ fn account_menu_names_the_user_and_opens_the_displayed_instance() {
     for label in [
         "Alex Walker",
         "@player",
-        "Uploads and Library",
+        "Switch to uploads only",
         "Open web app in browser",
         "funkbild.example",
     ] {
         assert!(text.iter().any(|t| t == label), "Missing {label}");
     }
+    assert!(!text.iter().any(|t| t == "Uploads and Library"));
     for key in [
         "account",
         "open-server",
@@ -199,6 +200,7 @@ fn storage_updates_keep_account_actions_in_place() {
         },
     );
     tap(&mut rt, "connection");
+    assert!(!labels(&rt).iter().any(|t| t == "Uploads only"));
     for key in ["username", "storage", "quota"] {
         assert!(rt.find(key).is_some());
     }
@@ -960,6 +962,32 @@ fn bounds(rt: &Runtime<State>, key: &str) -> [f32; 4] {
         .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
         .unwrap_or_else(|| panic!("Missing {key}"))
         .rect
+}
+
+#[test]
+fn empty_clip_views_show_the_icon_above_the_title() {
+    for (scene, size) in [
+        ("no-clips", FULL),
+        ("no-clips", MIN),
+        ("empty-library", MIN),
+        ("no-clips-tray", SMALL),
+    ] {
+        let mut state = State::default();
+        let (_, setup) = scenes::SCENES
+            .iter()
+            .find(|(name, _)| *name == scene)
+            .unwrap();
+        setup(&mut state);
+        let mut rt = Runtime::new(state, ui::view, size, Env::default());
+        rt.frame(0.);
+        let [x, y, w, h] = bounds(&rt, "intro-icon");
+        let [_, title, _, _] = bounds(&rt, "intro-title");
+        assert!(
+            w > 0. && h > 0. && (x + w / 2. - size.0 / 2.).abs() <= 1.,
+            "{scene}"
+        );
+        assert!(y >= ui::HEADER && y + h < title, "{scene}");
+    }
 }
 
 #[test]

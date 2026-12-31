@@ -1,7 +1,7 @@
 //! The owner catalogue includes every clip. Only ready MP4s may enter
 //! the original download queue. A cut is an explicit, versioned export.
 use super::{Access, Api, checked, get_json};
-use crate::recent::Clip;
+use crate::recent::{Clip, Response};
 use anyhow::{Context, Result, ensure};
 use reqwest::{StatusCode, header};
 use serde::Deserialize;
@@ -201,7 +201,21 @@ impl Api {
                     .header(header::RANGE, format!("bytes={done}-"))
                     .header(header::IF_RANGE, etag);
             }
-            let mut response = checked(req.send()?)?;
+            // Only a 404 for the clip itself should remove it from Library.
+            let mut response = match checked(req.send()?) {
+                Err(e) if super::not_found(&e) => {
+                    let clip = self.clip(&source.id.to_string(), None)?;
+                    if matches!(clip, Response::Missing) {
+                        return Err(e);
+                    }
+                    let file = match media {
+                        Media::Original => "original",
+                        Media::Cut(_) => "current cut",
+                    };
+                    anyhow::bail!("The {file} is unavailable on Funkbild.");
+                }
+                response => response?,
+            };
             let headers = response.headers();
             let etag = headers
                 .get(header::ETAG)

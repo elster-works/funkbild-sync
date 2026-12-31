@@ -5,6 +5,17 @@ use std::{path::Path, time::SystemTime};
 
 type Scene = (&'static str, fn(&mut State));
 pub(super) const SCENES: &[Scene] = &[
+    ("no-clips", |s| {
+        sample(s);
+        s.page = Page::Library;
+        s.connected = false;
+        s.recent.clear();
+    }),
+    ("no-clips-tray", |s| {
+        sample(s);
+        s.compact = true;
+        s.recent.clear();
+    }),
     ("connect-library", |s| {
         sample(s);
         s.recent.clear();

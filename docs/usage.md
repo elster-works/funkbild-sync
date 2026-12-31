@@ -6,9 +6,9 @@
 
 1. Enter your server's public address, such as `clips.example.org`. Sync connects over HTTPS. For a server on this computer, type the full address, such as `http://localhost:2552`.
 2. Click Continue in browser. Sync checks that the server supports Funkbild API V1 and has finished setup. Review the permissions in your browser and approve Funkbild Sync.
-3. Click your profile picture or initials in the top right to check access and storage, change appearance, or sign out. **Open web app in browser** opens the Funkbild instance shown under it. You can revoke access in the web app's security settings.
+3. Click your profile picture or initials in the top right to check storage, change appearance, or sign out. **Open web app in browser** opens the Funkbild instance shown under it. You can revoke access in the web app's security settings.
 
-<img src="images/account.png" width="720" alt="The account menu shows Alex Walker, access to uploads and Library, storage usage, and the web app at funkbild.example." />
+<img src="images/account.png" width="720" alt="The account menu shows Alex Walker, @player, storage usage, and the web app at funkbild.example." />
 
 | Mode | Permissions you approve | What Sync can do |
 | --- | --- | --- |

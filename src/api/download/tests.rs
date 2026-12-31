@@ -474,6 +474,56 @@ fn changed_local_files_survive_restore_and_removed_copies_stay_removed_after_res
 }
 
 #[test]
+fn missing_media_keeps_the_clip_until_funkbild_confirms_it_is_gone() -> Result<()> {
+    let (api, server) = fixture();
+    let thread = std::thread::spawn(move || {
+        let mut clip = item(ID, FIRST);
+        clip["trimStartMs"] = json!(0);
+        clip["sourceVersion"] = json!("cut1");
+        send_page(
+            &server,
+            None,
+            None,
+            json!({"items":[clip],"nextCursor":null}),
+        );
+        for (endpoint, status) in [("source", 200), ("original", 200), ("original", 404)] {
+            let media = request(&server);
+            assert_eq!(media.url(), format!("/api/v1/clips/{ID}/media/{endpoint}"));
+            media.respond(Response::empty(404)).unwrap();
+            let check = request(&server);
+            assert_eq!(check.url(), format!("/api/v1/clips/{ID}"));
+            check
+                .respond(Response::from_string(clip.to_string()).with_status_code(status))
+                .unwrap();
+        }
+    });
+    let mut incoming = Incoming::default();
+    incoming.catalogue.refresh(&api, OWNER, || false)?;
+    let id = Uuid::parse_str(ID)?;
+    let source = incoming.catalogue.get(&id).unwrap().clone();
+    let fetch = |media| {
+        let mut bytes = Vec::new();
+        let err = api
+            .download(&source, &media, &mut bytes, |_, _, _| Ok(()))
+            .unwrap_err();
+        assert!(bytes.is_empty());
+        err
+    };
+
+    incoming.failure(ID, true, &fetch(Media::Cut("cut1".into())));
+    assert!(incoming.catalogue.get(&id).is_some());
+    assert!(incoming.error.contains("cut"));
+    incoming.failure(ID, false, &fetch(Media::Original));
+    assert!(incoming.catalogue.get(&id).is_some());
+    assert!(incoming.failed[ID].reason.contains("original"));
+    incoming.failure(ID, false, &fetch(Media::Original));
+    assert!(incoming.catalogue.get(&id).is_none());
+    assert!(!incoming.failed.contains_key(ID));
+    thread.join().unwrap();
+    Ok(())
+}
+
+#[test]
 fn failed_cancelled_or_redirected_transfers_leave_no_partial_files() -> Result<()> {
     let (api, server) = fixture();
     let thread = std::thread::spawn(move || {
@@ -489,18 +539,20 @@ fn failed_cancelled_or_redirected_transfers_leave_no_partial_files() -> Result<(
             )
             .unwrap();
         request(&server).respond(Response::empty(401)).unwrap();
-        request(&server)
-            .respond(
-                Response::empty(429).with_header(Header::from_bytes("Retry-After", "85").unwrap()),
-            )
-            .unwrap();
+        let limited =
+            || Response::empty(429).with_header(Header::from_bytes("Retry-After", "85").unwrap());
+        request(&server).respond(limited()).unwrap();
+        request(&server).respond(Response::empty(404)).unwrap();
+        let check = request(&server);
+        assert_eq!(check.url(), format!("/api/v1/clips/{ID}"));
+        check.respond(limited()).unwrap();
     });
     let tmp = tempfile::tempdir()?;
     let lib = Library {
         downloads: Some(tmp.path().canonicalize()?),
         ..Default::default()
     };
-    for n in 0..6 {
+    for n in 0..7 {
         let Err(error) =
             downloads::save(&api, &lib, &source(), &Media::Original, |_, done, _, _| {
                 ensure!(n != 2 || done < 8, "cancelled");
@@ -512,7 +564,7 @@ fn failed_cancelled_or_redirected_transfers_leave_no_partial_files() -> Result<(
         match n {
             2 => assert_eq!(error.to_string(), "cancelled"),
             4 => assert!(error.is::<SessionExpired>()),
-            5 => assert_eq!(
+            5 | 6 => assert_eq!(
                 error.downcast_ref::<RateLimited>().unwrap().0,
                 Duration::from_secs(85)
             ),

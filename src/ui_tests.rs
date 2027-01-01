@@ -656,8 +656,12 @@ fn library_search_pagination_and_deletion_follow_clip_ids() {
         .source
         .id
         .to_string();
-    tap(&mut rt, "watch");
-    assert!(rt.take_url_requests()[0].ends_with(&last));
+    tap(&mut rt, "library-clip-0");
+    assert_eq!(
+        rt.state.browser.playback.as_ref().unwrap().id.to_string(),
+        last
+    );
+    assert!(rt.take_url_requests().is_empty());
     tap(&mut rt, "download-clip");
     assert!(rt.find("download-panel").is_some());
     rt.update(move |s, _| {
@@ -672,6 +676,7 @@ fn library_search_pagination_and_deletion_follow_clip_ids() {
     });
     rt.frame(0.);
     assert!(rt.state.browser.saving.is_none());
+    assert!(rt.state.browser.playback.is_none());
     assert_eq!(rt.state.browser.page, 0);
     assert!(rt.find("next").is_none());
     rt.update(|s, _| {
@@ -680,12 +685,15 @@ fn library_search_pagination_and_deletion_follow_clip_ids() {
     });
     rt.frame(0.);
     assert_eq!(rt.state.browser.visible().count(), 1);
+    tap(&mut rt, "library-clip-0");
     tap(&mut rt, "open-original");
     assert!(
         rt.take_path_requests()[0]
             .path
             .ends_with("Last squad standing.mp4")
     );
+    tap(&mut rt, "back-library");
+    assert_eq!(rt.state.browser.query.text, "APex");
     tap(&mut rt, "library-missing");
     assert!(rt.find("restore").is_none());
     rt.update(|s, _| {
@@ -693,6 +701,7 @@ fn library_search_pagination_and_deletion_follow_clip_ids() {
         assert!(s.follow_library_search());
     });
     rt.frame(0.);
+    tap(&mut rt, "library-clip-0");
     assert!(rt.find("restore").is_some());
 }
 
@@ -705,6 +714,10 @@ fn watching_editing_and_saving_are_independent_while_paused() {
     let mut rt = Runtime::new(state, ui::view, (950., 860.), Env::default());
     tap(&mut rt, "library");
     let id = uuid::Uuid::from_u128(1);
+    tap(&mut rt, "library-clip-0");
+    assert!(rt.take_url_requests().is_empty());
+    assert_eq!(rt.state.browser.playback.as_ref().unwrap().id, id);
+    // A runtime without a network session offers the explicit web fallback.
     tap(&mut rt, "watch");
     tap(&mut rt, "edit-clip");
     let urls = rt.take_url_requests();
@@ -719,7 +732,10 @@ fn watching_editing_and_saving_are_independent_while_paused() {
         Some(api::Media::Cut(_))
     ));
     assert!(rt.find("save-original").is_none());
+    tap(&mut rt, "back-library");
+    assert!(rt.state.browser.playback.is_none());
     tap(&mut rt, "library-missing");
+    tap(&mut rt, "library-clip-0");
     assert_eq!(rt.state.browser.visible().count(), 1);
     tap(&mut rt, "restore");
     assert!(
@@ -729,7 +745,9 @@ fn watching_editing_and_saving_are_independent_while_paused() {
     );
     assert!(rt.find("restore").is_none());
     assert!(!rt.state.lib.running && !rt.state.lib.archive());
+    tap(&mut rt, "back-library");
     tap(&mut rt, "library-local");
+    tap(&mut rt, "library-clip-0");
     assert!(rt.find("open-original").is_some() && rt.find("save-original").is_none());
 }
 
@@ -867,6 +885,9 @@ fn keyboard_recovery_works_while_paused_without_opening_a_link() {
         state.navigate(Page::Library);
         state.lib.running = false;
         let mut rt = Runtime::new(state, ui::view, (950., 860.), Env::default());
+        if action == "restore" {
+            keyboard_activate(&mut rt, "library-clip-0");
+        }
         keyboard_activate(&mut rt, action);
         assert!(rt.take_url_requests().is_empty());
         assert!(rt.take_path_requests().is_empty());
@@ -945,6 +966,14 @@ fn browse_recordings_open_local_and_remote_and_page_without_enabling_sync() {
     assert!(rt.find("upload-2").is_some() && rt.find("upload-0").is_none());
     assert!(info.iter().any(|t| t == "No longer on Funkbild"));
     tap(&mut rt, "file-0");
+    assert!(rt.take_path_requests().is_empty());
+    assert_eq!(
+        rt.state.local_player.as_ref().unwrap().path,
+        rt.state.visible_files()[0].path
+    );
+    tap(&mut rt, "open-recording");
+    tap(&mut rt, "ancestor-0");
+    assert!(rt.state.local_player.is_none());
     assert_eq!(
         rt.take_path_requests()[0].path,
         rt.state.visible_files()[0].path
@@ -1056,6 +1085,7 @@ fn paused_folders_problems_and_queued_restores_stay_visible() {
     let mut rt = Runtime::new(state, ui::view, (760., 500.), Env::default());
     tap(&mut rt, "library");
     tap(&mut rt, "library-missing");
+    tap(&mut rt, "library-clip-0");
     scroll_to(&mut rt, "restore");
     tap(&mut rt, "restore");
     assert!(rt.find("restore").is_none());
@@ -1163,7 +1193,7 @@ fn transfer_bar_disappears_after_uploads_and_downloads() {
 }
 
 #[test]
-fn library_search_lines_up_with_the_list_and_actions_with_the_preview() {
+fn library_grid_opens_a_full_width_player_and_returns_to_the_same_page() {
     for size in [
         MIN,
         (680., 500.),
@@ -1178,25 +1208,28 @@ fn library_search_lines_up_with_the_list_and_actions_with_the_preview() {
         std::sync::Arc::make_mut(&mut first.source).clip.privacy = recent::Privacy::Unlisted;
         let mut rt = Runtime::new(state, ui::view, size, Env::default());
         rt.frame(0.);
-        let [x, top, w, _] = bounds(&rt, "library-search");
-        let [left, _, width, _] = bounds(&rt, "library-clip-0");
-        assert!(
-            (x - left).abs() <= 1. && (w - width).abs() <= 1.,
-            "{size:?}"
-        );
+        let [x, top, w, h] = bounds(&rt, "library-search");
+        let [left, y, width, tall] = bounds(&rt, "library-clip-0");
+        let [next, y2, _, _] = bounds(&rt, "library-clip-1");
+        assert!(top + h <= y && x + w <= size.0 && left >= 0.);
+        assert!(rt.find("watch").is_none());
         if size == MIN {
-            tap(&mut rt, "library-clip-0");
+            assert!(y2 >= y + tall);
+        } else {
+            assert!(next >= left + width && (y2 - y).abs() <= 1.);
         }
-        let [px, py, pw, _] = bounds(&rt, "watch");
-        if size != MIN {
-            assert!(px > x + w && (py - top).abs() <= 1., "{size:?}");
-        }
+        tap(&mut rt, "library-clip-0");
+        assert!(rt.find("library-clip-0").is_none());
+        let [px, _, pw, _] = bounds(&rt, "watch");
+        assert!((px - left).abs() <= 1. && pw >= width - 1.);
         let [dx, dy, dw, dh] = bounds(&rt, "download-clip");
         let [copy, _, cw, _] = bounds(&rt, "library-copy");
         assert!(copy + cw < dx, "{size:?}");
         let [_, cy, _, ch] = bounds(&rt, "content");
         assert!((dx + dw - px - pw).abs() <= 1., "{size:?}");
-        assert!(dy + dh + 8. <= cy + ch, "{size:?}");
+        assert!(dy + dh <= cy + ch + 1., "{size:?}");
+        tap(&mut rt, "back-library");
+        assert!(rt.find("library-clip-0").is_some() && rt.state.browser.playback.is_none());
     }
 }
 
@@ -1320,13 +1353,15 @@ fn narrow_windows_keep_controls_in_bounds_and_non_overlapping() {
         sample_files(&mut files_state);
         let mut rt = Runtime::new(files_state, ui::view, (width, height), Env::default());
         rt.frame(0.);
-        let [fx, _, fw, _] = bounds(&rt, "file-0");
-        let [remx, _, remw, _] = bounds(&rt, "remote-0");
+        let [fx, fy, fw, fh] = bounds(&rt, "file-0");
+        let [remx, remy, remw, _] = bounds(&rt, "remote-0");
         assert!(
-            fw >= 150. && fx + fw <= remx + 0.5 && remx + remw <= width + 0.5,
-            "Recording row cramped or overflowing at {width}x{height}: file={:?}, remote={:?}",
-            [fx, fw],
-            [remx, remw]
+            fw >= 200.
+                && fx + fw <= width
+                && remx >= 0.
+                && remx + remw <= width
+                && remy >= fy + fh - 1.,
+            "Recording card at {width}"
         );
         let [ox, _, ow, _] = bounds(&rt, "open-folder");
         let [nx, _, nw, _] = bounds(&rt, "next");
@@ -1423,14 +1458,12 @@ fn narrow_windows_keep_controls_in_bounds_and_non_overlapping() {
 #[test]
 fn row_text_stays_clear_of_the_hover_edge() {
     type Setup = fn(&mut State);
-    let views: [(Setup, &str); 7] = [
+    let views: [(Setup, &str); 5] = [
         (sample_activity, "tab-"),
         (sample_activity, "activity-file-"),
         (sample, "browse-"),
         (sample, "game-"),
-        (sample_files, "file-"),
         (sample_files, "remote-"),
-        (scenes::sample_library, "library-clip-"),
     ];
     for width in [360., 500., 627., 760., 1440.] {
         for (setup, prefix) in views {
@@ -1584,4 +1617,110 @@ fn failures_lead_from_the_header_and_tray_to_their_reasons() {
     assert!(!rt.state.compact && rt.state.page == Page::Activity);
     assert!(rt.state.filter.tab == Tab::Failed);
     assert_eq!(rt.state.visible_activity().0.len(), 2);
+}
+
+#[test]
+fn breadcrumbs_stay_inside_the_recording_root_and_preserve_upload_rules() {
+    for size in [MIN, FULL] {
+        let mut state = State::default();
+        sample_files(&mut state);
+        let folder = state.folder.clone().unwrap();
+        let root = state.lib.roots.first().unwrap().clone();
+        let child = folder.join("Overtime");
+        state.folders.insert(child.clone(), 0);
+        let mut rt = Runtime::new(state, ui::view, size, Env::default());
+        tap(&mut rt, "child-0");
+        assert_eq!(rt.state.folder.as_ref(), Some(&child));
+        tap(&mut rt, "ancestor-0");
+        assert_eq!(rt.state.folder.as_ref(), Some(&folder));
+        tap(&mut rt, "ancestor-0");
+        assert_eq!(rt.state.folder.as_ref(), Some(&root));
+        assert!(rt.find("ancestor-0").is_none());
+        tap(&mut rt, "child-1");
+        assert_eq!(rt.state.folder.as_ref(), Some(&folder));
+        assert!(rt.state.lib.active(&folder) && !rt.state.lib.active(&child));
+        tap(&mut rt, "back-folders");
+        assert!(rt.state.folder.is_none());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn rune_plays_seeks_and_stops_a_library_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clip.mp4");
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=160x90:r=10:d=4",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1",
+                "-movflags",
+                "+faststart"
+            ])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let stream =
+        rune::MediaStream::from_bytes(std::fs::read(path).unwrap().into(), "video/mp4", "mp4");
+    let player = rune::Player::stream(stream);
+    let mut state = State::default();
+    scenes::sample_library(&mut state);
+    let mut rt = Runtime::new(state, ui::view, FULL, Env::default());
+    tap(&mut rt, "library-clip-0");
+    rt.update(|s, _| {
+        let playback = s.browser.playback.as_mut().unwrap();
+        playback.failed = false;
+        playback.player = Some(player.clone());
+        player.play();
+    });
+    for _ in 0..5 {
+        rt.frame(0.1);
+    }
+    assert!(
+        player.time() > 0. && player.duration().is_some(),
+        "{:?}",
+        player.state()
+    );
+    tap(&mut rt, "play-pause");
+    assert!(!player.is_playing());
+    tap(&mut rt, "seek");
+    rt.frame(0.);
+    assert!((player.time() - 2.).abs() < 0.15, "{}", player.time());
+    tap(&mut rt, "mute");
+    assert!(!player.muted());
+    tap(&mut rt, "expand-video");
+    assert!(rt.find("edit-clip").is_none());
+    let press = |rt: &mut Runtime<State>, key| {
+        rt.update(|s, tx| {
+            assert!(s.player_key(
+                &rune::KeyEvent {
+                    key,
+                    mods: Default::default()
+                },
+                tx
+            ));
+        });
+        rt.frame(0.);
+    };
+    press(&mut rt, rune::Key::Escape);
+    assert!(rt.find("edit-clip").is_some());
+    press(&mut rt, rune::Key::Left);
+    assert!(player.time() < 0.15);
+    press(&mut rt, rune::Key::Text(" ".into()));
+    assert!(player.is_playing());
+    press(&mut rt, rune::Key::Escape);
+    assert!(rt.find("library-clip-0").is_some());
+    assert!(!player.is_playing());
+    assert!(rt.take_url_requests().is_empty());
 }

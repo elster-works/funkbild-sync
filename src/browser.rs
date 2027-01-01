@@ -34,9 +34,36 @@ pub struct Browser {
     pub selected: Option<Uuid>,
     pub saving: Option<Uuid>,
     pub posters: BTreeMap<Uuid, (String, rune::Image)>,
+    pub icons: BTreeMap<String, rune::Image>,
+    pub playback: Option<Playback>,
+    pub expanded: bool,
+}
+
+pub struct Playback {
+    pub id: Uuid,
+    pub version: String,
+    pub player: Option<rune::Player>,
+    pub failed: bool,
+    active: Arc<()>,
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        if let Some(player) = &self.player {
+            player.pause();
+        }
+    }
 }
 
 impl Browser {
+    pub fn select(&mut self, id: Option<Uuid>) {
+        if self.selected != id || id.is_none() {
+            self.playback = None;
+            self.expanded = false;
+        }
+        self.selected = id;
+    }
+
     pub fn filter(&mut self) {
         self.applied.clone_from(&self.query.text);
         let q = self.applied.trim().to_lowercase();
@@ -83,6 +110,16 @@ impl Browser {
         {
             self.saving = None;
         }
+        if let Some(playback) = &self.playback
+            && !self.visible().any(|r| {
+                r.source.id == playback.id
+                    && r.source.clip.status == crate::recent::Status::Ready
+                    && r.source.clip.source_version.as_deref() == Some(&playback.version)
+            })
+        {
+            self.playback = None;
+            self.expanded = false;
+        }
     }
 
     pub fn pages(&self) -> usize {
@@ -118,6 +155,50 @@ impl Browser {
 }
 
 impl State {
+    pub fn play_clip(&mut self, id: Uuid, version: String) {
+        if !self.connected || self.lib.library.is_none() || self.page != Page::Library {
+            return;
+        }
+        self.browser.select(Some(id));
+        let active = Arc::new(());
+        let request = Arc::downgrade(&active);
+        self.browser.playback = Some(Playback {
+            id,
+            version: version.clone(),
+            player: None,
+            failed: self.app.is_none() || self.posters.is_none(),
+            active,
+        });
+        let (Some(app), Some(session)) = (self.app.clone(), &self.posters) else {
+            return;
+        };
+        let api = session.api.clone();
+        std::thread::spawn(move || {
+            let result = api.playback(id, version, request.clone());
+            app.update(move |s, _| {
+                let Some(playback) = &mut s.browser.playback else {
+                    return;
+                };
+                if !request.ptr_eq(&Arc::downgrade(&playback.active)) {
+                    return;
+                }
+                match result {
+                    Ok(stream) => {
+                        let player = rune::Player::stream(stream);
+                        if let Some(wake) = &s.player_waker {
+                            player.set_waker(wake.clone());
+                        }
+                        player.set_muted(false);
+                        player.play();
+                        playback.player = Some(player);
+                    }
+                    Err(error) if error.is::<SessionExpired>() => s.send(Command::Expired),
+                    Err(_) => playback.failed = true,
+                }
+            });
+        });
+    }
+
     pub fn clear_browser(&mut self) {
         self.browser = Browser::default();
         self.posters = None;
@@ -128,7 +209,7 @@ impl State {
 
     pub fn show_library_page(&mut self, page: usize) {
         self.browser.page = page;
-        self.browser.selected = None;
+        self.browser.select(None);
         self.browser.saving = None;
         self.browser.filter();
         self.track_files();
@@ -164,20 +245,38 @@ impl State {
         if self.page == Page::Library && self.connected && self.lib.library.is_some() {
             for row in self.browser.visible() {
                 if let Some(version) = &row.source.clip.thumb_version {
-                    wanted.push((row.source.id, version.clone()));
+                    wanted.push(Artwork::Poster(row.source.id, version.clone()));
+                }
+                if let Some(path) = row
+                    .source
+                    .clip
+                    .game_ref
+                    .as_ref()
+                    .and_then(|g| g.icon_url.as_ref())
+                {
+                    let icon = Artwork::Icon(path.clone());
+                    if !wanted.contains(&icon) {
+                        wanted.push(icon);
+                    }
                 }
             }
         }
         self.browser
             .posters
-            .retain(|id, (v, _)| wanted.iter().any(|(i, ver)| i == id && v == ver));
+            .retain(|id, (v, _)| wanted.contains(&Artwork::Poster(*id, v.clone())));
+        self.browser
+            .icons
+            .retain(|url, _| wanted.contains(&Artwork::Icon(url.clone())));
         if posters.wanted != wanted || posters.retry.is_some_and(|t| t <= Instant::now()) {
             posters.wanted = wanted;
             posters.retry = None;
             let missing = posters
                 .wanted
                 .iter()
-                .filter(|(id, _)| !self.browser.posters.contains_key(id))
+                .filter(|asset| match asset {
+                    Artwork::Poster(id, _) => !self.browser.posters.contains_key(id),
+                    Artwork::Icon(url) => !self.browser.icons.contains_key(url),
+                })
                 .cloned()
                 .collect();
             let _ = posters.tx.send(missing);
@@ -185,8 +284,15 @@ impl State {
     }
 }
 
-type Batch = Vec<(Uuid, String)>;
+#[derive(Clone, PartialEq)]
+enum Artwork {
+    Poster(Uuid, String),
+    Icon(String),
+}
+
+type Batch = Vec<Artwork>;
 pub struct Posters {
+    api: Api,
     tx: Arc<mpsc::Sender<Batch>>,
     wanted: Batch,
     retry: Option<Instant>,
@@ -197,6 +303,7 @@ impl Posters {
         let (tx, rx) = mpsc::channel::<Batch>();
         let tx = Arc::new(tx);
         let session = Arc::downgrade(&tx);
+        let client = api.clone();
         std::thread::spawn(move || {
             let mut backoff = Instant::now();
             while let Ok(mut batch) = rx.recv() {
@@ -208,7 +315,7 @@ impl Posters {
                     }
                 }
                 batch.reverse();
-                while let Some((id, version)) = batch.pop() {
+                while let Some(asset) = batch.pop() {
                     if session.upgrade().is_none() {
                         return;
                     }
@@ -217,6 +324,35 @@ impl Posters {
                         batch.reverse();
                         continue;
                     }
+                    let (id, version) = match asset {
+                        Artwork::Poster(id, version) => (id, version),
+                        Artwork::Icon(url) => {
+                            let active = session.clone();
+                            if let Ok(bytes) = api.game_icon(&url) {
+                                app.update(move |s, _| {
+                                    if active.upgrade().is_some()
+                                        && let Some(cache) = &s.images
+                                        && s.posters.as_ref().is_some_and(|p| {
+                                            p.wanted.contains(&Artwork::Icon(url.clone()))
+                                        })
+                                    {
+                                        s.browser.icons.insert(
+                                            url,
+                                            cache.load_resized_with_limits(
+                                                bytes,
+                                                [36., 36.],
+                                                2.,
+                                                rune::SurfaceFit::Fit,
+                                                rune::ImageLimits::default()
+                                                    .with_max_source_side(2048),
+                                            ),
+                                        );
+                                    }
+                                });
+                            }
+                            continue;
+                        }
+                    };
                     let result = api.poster(id, &version);
                     let active = session.clone();
                     match result {
@@ -255,6 +391,7 @@ impl Posters {
             }
         });
         Self {
+            api: client,
             tx,
             wanted: Vec::new(),
             retry: None,

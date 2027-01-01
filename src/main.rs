@@ -49,6 +49,9 @@ struct State {
     folders: BTreeMap<PathBuf, usize>,
     files: files::Index,
     folder: Option<PathBuf>,
+    local_player: Option<files::LocalPlayer>,
+    player_waker: Option<rune::Waker>,
+    player_status: Option<(rune::PlayerState, u64)>,
     file_page: usize,
     reuploads: BTreeSet<String>,
     pending_saves: BTreeMap<String, api::Media>,
@@ -132,6 +135,9 @@ impl State {
     }
 
     fn send(&mut self, c: Command) {
+        if matches!(c, Command::Disconnect | Command::Expired) {
+            self.browser.select(None);
+        }
         if let Some(worker) = &self.worker {
             worker.send(c)
         } else if cfg!(debug_assertions) && self.app.is_none() {
@@ -254,6 +260,7 @@ impl State {
         }
     }
     fn navigate(&mut self, page: Page) {
+        self.browser.select(None);
         self.account_open = false;
         self.removing = None;
         self.uploading_all = false;
@@ -328,14 +335,20 @@ fn main() {
         saved_appearance()
     };
     let mut app = App::new(AppSpec::<State> {
-        setup: Some(|s, wake| s.images = Some(rune::ImageCache::new(wake))),
-        poll: Some(|s, _, _| {
+        setup: Some(|s, wake| {
+            s.player_waker = Some(wake.clone());
+            s.images = Some(rune::ImageCache::new(wake));
+        }),
+        on_key: Some(State::player_key),
+        poll: Some(|s, _, tx| {
+            let changed = s.poll_player(tx);
             s.follow_search()
                 || s.follow_library_search()
                 || s.connected
                     && s.picker.is_some()
                     && s.games.sender.is_some()
                     && s.games.search(&s.query.text, false)
+                || changed
         }),
         // Fontsource's variable face has "ExtraLight" in its internal family name.
         families: ("Mona Sans ExtraLight, Inter", "ui-monospace"),
@@ -394,6 +407,9 @@ fn main() {
                     .release_gpu_when_closed()
                     // On macOS only the menu bar icon stays while no window is open.
                     .on_close(|s, _| {
+                        s.local_player = None;
+                        s.browser.playback = None;
+                        s.browser.expanded = false;
                         if let Some(app) = &s.app {
                             app.set_dock_icon(false);
                         }

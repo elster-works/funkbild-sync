@@ -16,6 +16,17 @@ pub struct Recording {
 }
 pub type Index = BTreeMap<PathBuf, Vec<Recording>>;
 
+pub struct LocalPlayer {
+    pub path: PathBuf,
+    pub player: rune::Player,
+}
+
+impl Drop for LocalPlayer {
+    fn drop(&mut self) {
+        self.player.pause();
+    }
+}
+
 pub fn index(scan: &Scan, history: Option<&Library>) -> Index {
     let mut files = Index::new();
     for (path, &stamp) in &scan.clips {
@@ -53,6 +64,8 @@ impl State {
     }
 
     pub fn browse(&mut self, folder: Option<PathBuf>, page: usize) {
+        self.local_player = None;
+        self.browser.expanded = false;
         self.folder = folder;
         self.uploading_all = false;
         self.file_page = page;
@@ -105,6 +118,14 @@ impl State {
     }
 
     pub fn track_files(&mut self) {
+        if self
+            .local_player
+            .as_ref()
+            .is_some_and(|p| !self.folder_files().iter().any(|f| f.path == p.path))
+        {
+            self.local_player = None;
+            self.browser.expanded = false;
+        }
         self.file_page = self
             .file_page
             .min(self.folder_files().len().saturating_sub(1) / PAGE_SIZE);

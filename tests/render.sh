@@ -26,7 +26,7 @@ LIST
         recent light-recent game-search reconnect reconnect-library quota unlimited connect-library library-error \
         connected light-account library-account no-clips empty-library \
         activity light-activity activity-failed failed activity-search no-activity upload-all \
-        archive light-archive download-setup download-settings downloads light-downloads restore library light-library library-detail save-clip upload downloading; do
+        archive light-archive download-setup download-settings downloads light-downloads restore library light-library library-detail folder-children save-clip upload downloading; do
         echo "$scene --scene $scene --size 760x500 --snap"
     done
     for scene in connect sign-in-error folders files library library-detail save-clip archive download-setup download-settings connect-library upload activity failed \

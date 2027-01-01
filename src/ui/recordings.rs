@@ -1,18 +1,18 @@
 //! The recordings in one folder.
 use super::clips::{amount, clip_time, clip_url, edited_title};
-use super::primitives::{ButtonStyle, INSET, PAGE_GAP, SLOT, counted, flex, scroll_list, txt};
-use super::{Palette, name};
+use super::primitives::{ButtonStyle, INSET, PAGE_GAP, counted, flex, scroll_list, txt};
+use super::{
+    Palette,
+    icons::{FOLDER, RIGHT},
+    name,
+};
 use crate::{
     State,
     activity::{Outcome, Stage},
     files,
 };
-use rune::{El, col, row};
+use rune::{El, col, icon, row};
 use std::path::Path;
-
-/// Column widths, shared by the labels and the rows under them.
-const RECORDED: f32 = 92.;
-const SIZE: f32 = 64.;
 
 /// Upload history belongs to an account, so nobody knows it while signed out.
 fn unknown(s: &State) -> bool {
@@ -20,10 +20,74 @@ fn unknown(s: &State) -> bool {
 }
 
 impl Palette {
+    fn breadcrumbs(&self, s: &State, folder: &Path, playing: bool) -> El {
+        let mut trail = row()
+            .min_w(0.)
+            .shrink()
+            .center_y()
+            .ml(-INSET)
+            .child(
+                self.button("back-folders", "Folders", ButtonStyle::Quiet, |s, _| {
+                    s.browse(None, 0)
+                }),
+            );
+        // Only offer paths within a configured root. Keep the nearest
+        // parent visible when a long path won't fit in a narrow window.
+        let root = s
+            .lib
+            .roots
+            .iter()
+            .find(|r| folder.starts_with(r))
+            .map_or(folder, |p| p.as_path());
+        let mut ancestors: Vec<_> = folder
+            .ancestors()
+            .skip(1)
+            .take_while(|p| p.starts_with(root))
+            .take(if self.viewport.0 < 620. { 1 } else { 3 })
+            .collect();
+        if playing {
+            ancestors.insert(0, folder);
+        }
+        for (i, path) in ancestors.into_iter().enumerate().rev() {
+            let dir = path.to_owned();
+            let title = name(path);
+            let page = if path == folder { s.file_page } else { 0 };
+            trail = trail.child(icon(&RIGHT, 14.).color(self.faint)).child(
+                self.action(format!("ancestor-{i}"), &title, move |s, _| {
+                    s.browse(Some(dir.clone()), page)
+                })
+                .min_w(0.)
+                .shrink()
+                .max_w(160.)
+                .child(
+                    self.hint(&title)
+                        .min_w(0.)
+                        .truncate_middle()
+                        .help_when_truncated(title),
+                ),
+            );
+        }
+        let title = s
+            .local_player
+            .as_ref()
+            .map_or_else(|| name(folder), |v| name(&v.path));
+        trail.child(icon(&RIGHT, 14.).color(self.faint)).child(
+            txt(&title, 15., 600., self.fg)
+                .ml(8.)
+                .min_w(0.)
+                .shrink()
+                .truncate_middle()
+                .help_when_truncated(title),
+        )
+    }
+
     pub(super) fn recordings(&self, s: &State, folder: &Path) -> El {
         let count = s.folder_files().len();
         let path = folder.to_owned();
-        let heading = self.back_heading_to("back-folders", name(folder), |s, _| s.browse(None, 0));
+        let heading = self.breadcrumbs(s, folder, s.local_player.is_some());
+        if let Some(video) = &s.local_player {
+            return self.local_video(s, video, heading);
+        }
         let open_folder = self.button(
             "open-folder",
             "Open folder",
@@ -40,7 +104,7 @@ impl Palette {
             })
         });
         let header = if let Some(pager) = pager {
-            if self.viewport.0 < 520. {
+            if self.viewport.0 < 670. {
                 col().gap(8.).child(heading).child(
                     row()
                         .center_y()
@@ -50,8 +114,10 @@ impl Palette {
                         .child(open_folder),
                 )
             } else {
-                heading.child(flex()).child(pager).child(open_folder)
+                heading.child(flex()).child(pager.mr(8.)).child(open_folder)
             }
+        } else if self.viewport.0 < 480. {
+            col().gap(4.).child(heading).child(open_folder.self_start())
         } else {
             heading.child(flex()).child(open_folder)
         };
@@ -84,52 +150,57 @@ impl Palette {
                     )),
             );
         }
-        if count == 0 {
+        let children: Vec<_> = s
+            .folders
+            .iter()
+            .filter(|(p, _)| p.parent() == Some(folder))
+            .map(|(p, n)| (p.clone(), *n))
+            .collect();
+        if count == 0 && children.is_empty() {
             return page.child(self.empty(
                 "No recordings here",
                 "MP4 files show up once your recorder saves them to this folder.",
             ));
         }
-        let show_size = self.viewport.0 >= 660.;
-        let show_recorded = self.viewport.0 >= 560.;
-        let slot = if self.viewport.0 < 500. { 108. } else { SLOT };
-        let status = if unknown(s) { "" } else { "On Funkbild" };
-        let mut labels = row()
-            .h(32.)
-            .px(4.)
-            .gap(12.)
-            .center_y()
-            .child(self.column("Recording").pl(INSET).grow(1.));
-        if show_recorded {
-            labels = labels.child(self.column("Recorded").w(RECORDED));
+        let mut grid = scroll_list(format!("files-{}-{}", folder.display(), s.file_page))
+            .gap(18.)
+            .pb(24.);
+        if !children.is_empty() && s.file_page == 0 {
+            grid = grid.child(self.clip_grid().gaps(8., 16.).children(
+                children.into_iter().enumerate().map(|(i, (path, count))| {
+                    let title = name(&path);
+                    self.action(format!("child-{i}"), &title, move |s, _| {
+                        s.browse(Some(path.clone()), 0)
+                    })
+                    .min_w(0.)
+                    .h(46.)
+                    .border(1., self.border)
+                    .child(icon(&FOLDER, 20.).color(self.muted))
+                    .child(
+                        self.label(&title)
+                            .grow(1.)
+                            .min_w(0.)
+                            .truncate_middle()
+                            .help_when_truncated(title),
+                    )
+                    .child(self.small(count.to_string()))
+                }),
+            ));
         }
-        if show_size {
-            labels = labels.child(self.column("Size").w(SIZE).align(rune::Align::End));
+        if count > 0 {
+            grid = grid.child(
+                self.clip_grid().children(
+                    s.visible_files()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, file)| self.recording(s, i, file)),
+                ),
+            );
         }
-        labels = labels.child(self.column(status).w(slot).pl(INSET));
-        let mut rows = vec![labels];
-        rows.extend(
-            s.visible_files()
-                .iter()
-                .enumerate()
-                .map(|(i, file)| self.recording(s, i, file, show_recorded, show_size, slot)),
-        );
-        page.child(
-            scroll_list(format!("files-{}", s.file_page))
-                .pb(24.)
-                .child(self.block(rows)),
-        )
+        page.child(grid)
     }
 
-    fn recording(
-        &self,
-        s: &State,
-        i: usize,
-        file: &files::Recording,
-        show_recorded: bool,
-        show_size: bool,
-        slot: f32,
-    ) -> El {
+    fn recording(&self, s: &State, i: usize, file: &files::Recording) -> El {
         let filename = name(&file.path);
         // Every recording is an MP4, so its name needs no extension.
         let title = file.path.file_stem().unwrap_or_default().to_string_lossy();
@@ -138,77 +209,61 @@ impl Palette {
         let clip = meta.and_then(|m| m.clip.as_ref());
         let active = s.progress.as_ref().filter(|job| job.path == file.path);
         let missing = remote.is_some() && meta.is_some_and(|m| m.unavailable);
-        let mut words = col().grow(1.).min_w(0.).gap(3.).child(
-            self.label(title)
-                .truncate_middle()
-                .help_when_truncated(&filename),
-        );
+        let mut detail = None;
         let entry = s.upload_entry(&file.path);
         let stage = entry.map(|entry| s.stage(entry));
-        // The second line only says what the other columns can't.
         if let Some(Outcome::Failed(why)) = entry.map(|e| &e.outcome)
             && stage == Some(Stage::Failed)
         {
-            words = words.child(
+            detail = Some(
                 txt(why, 12., 400., self.trouble)
                     .truncate()
                     .help_when_truncated(why),
             );
         } else if missing {
-            words = words.child(self.small("No longer on Funkbild").truncate());
-        } else if let Some(title) = edited_title(&file.path, clip) {
-            words = words.child(self.small(title).truncate());
+            detail = Some(
+                self.small("No longer on Funkbild")
+                    .truncate()
+                    .help_when_truncated("No longer on Funkbild"),
+            );
+        } else if let Some(edited) = edited_title(&file.path, clip) {
+            detail = Some(self.small(edited).truncate().help_when_truncated(edited));
         }
-        let show_thumb = self.viewport.0 >= 440.;
-        let (thumb_w, thumb_h) = if self.viewport.0 < 560. {
-            (64., 36.)
-        } else {
-            (80., 45.)
-        };
         let path = file.path.clone();
-        let mut local = self
-            .action(
+        let recorded = clip_time(file.stamp.modified.into(), time::OffsetDateTime::now_utc());
+        let info = row()
+            .center_y()
+            .gap(8.)
+            .child(self.hint(recorded).min_w(0.).grow(1.).truncate())
+            .child(self.small(amount(file.stamp.size)));
+        let local = self
+            .clip_card(
                 format!("file-{i}"),
-                &format!("Play {filename}"),
-                move |s, tx| {
-                    if tx.open_path(&path).is_err() {
-                        s.error = "Unable to open recording".into();
+                &title,
+                self.picture(s, &file.path, Some(file.stamp))
+                    .w_full()
+                    .aspect_ratio(16. / 9.),
+                info,
+                move |s, _| {
+                    let player = rune::Player::file(path.clone());
+                    if let Some(wake) = &s.player_waker {
+                        player.set_waker(wake.clone());
                     }
+                    player.set_muted(false);
+                    player.play();
+                    s.local_player = Some(files::LocalPlayer {
+                        path: path.clone(),
+                        player,
+                    });
                 },
             )
-            .grow(1.)
-            .min_w(0.)
-            .h(if show_thumb { 56. } else { 48. })
-            .gap(12.);
-        if show_thumb {
-            local = local.child(
-                self.picture(s, &file.path, Some(file.stamp))
-                    .size(thumb_w, thumb_h),
-            );
-        }
-        local = local.child(words);
-        if show_recorded {
-            let recorded = clip_time(file.stamp.modified.into(), time::OffsetDateTime::now_utc());
-            local = local.child(txt(recorded, 13., 400., self.muted).w(RECORDED));
-        }
-        if show_size {
-            local = local.child(
-                txt(amount(file.stamp.size), 13., 400., self.muted)
-                    .w(SIZE)
-                    .align(rune::Align::End),
-            );
-        }
-        let words = |t: &str, ink| {
-            row()
-                .w(slot)
-                .pl(INSET)
-                .child(txt(t, 13., 500., ink).truncate())
-        };
+            .label(format!("Play {filename}"));
+        let words = |t: &str, ink| txt(t, 13., 500., ink).truncate();
         let state = match remote {
             _ if active.is_some() => words(active.map_or("", |job| job.phase.label()), self.fg),
             None if s.folder == s.lib.downloads => words("Saved cut", self.muted),
             None if unknown(s) => words("", self.faint),
-            None if stage == Some(Stage::Queued) => row().w(slot).child(self.pending("Queued")),
+            None if stage == Some(Stage::Queued) => self.hint("Queued"),
             None if s.connected => {
                 let path = file.path.clone();
                 let (title, style) = if stage == Some(Stage::Failed) {
@@ -216,21 +271,21 @@ impl Palette {
                 } else {
                     ("Upload", ButtonStyle::Quiet)
                 };
-                row().w(slot).child(self.button(
-                    format!("upload-{i}"),
-                    title,
-                    style,
-                    move |s, _| s.upload(vec![path.clone()]),
-                ))
+                self.button(format!("upload-{i}"), title, style, move |s, _| {
+                    s.upload(vec![path.clone()])
+                })
+                .ml(if style == ButtonStyle::Quiet {
+                    -INSET
+                } else {
+                    0.
+                })
             }
             None => words("Not uploaded", self.faint),
             Some(remote) if missing => {
                 if s.reuploads.contains(&remote.id) {
-                    row().w(slot).child(self.pending("Queued"))
+                    self.hint("Queued")
                 } else if s.connected {
-                    row()
-                        .w(slot)
-                        .child(self.reupload(i, &file.path, &remote.id))
+                    self.reupload(i, &file.path, &remote.id)
                 } else {
                     words("", self.faint)
                 }
@@ -238,18 +293,20 @@ impl Palette {
             Some(remote) => {
                 let status = Palette::clip_status(meta).unwrap_or("Synced");
                 match clip_url(&s.lib.instance, remote, meta) {
-                    Some(url) => self.open_clip(format!("remote-{i}"), status, url).w(slot),
+                    Some(url) => self
+                        .open_clip(format!("remote-{i}"), status, url)
+                        .ml(-INSET),
                     None => words(status, self.muted),
                 }
             }
         };
-        row()
-            .h(if show_thumb { 64. } else { 56. })
-            .px(4.)
-            .gap(12. - INSET)
-            .center_y()
-            .child(local)
-            .child(state)
+        col().min_w(0.).gap(4.).child(local).child(
+            row()
+                .center_y()
+                .gap(8.)
+                .child(state)
+                .children(detail.map(|text| text.min_w(0.).shrink())),
+        )
     }
     /// A folder can hold years of footage, so say how much before sending it.
     pub(super) fn upload_all_panel(&self, s: &State) -> El {

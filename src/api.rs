@@ -1,6 +1,7 @@
 //! Funkbild V1 requests shared by the worker and background readers.
 mod device;
 mod download;
+mod playback;
 pub use device::{Access, Account, SignIn};
 pub use download::{LibraryClip, Media};
 
@@ -206,6 +207,48 @@ impl Api {
     pub fn storage(&self) -> Result<StorageUsage> {
         let usage = get_json(self.get("/me/storage").timeout(Duration::from_secs(8)))?;
         Ok(serde_json::from_value(usage)?)
+    }
+
+    pub fn game_icon(&self, path: &str) -> Result<Vec<u8>> {
+        let origin = reqwest::Url::parse(&self.origin)?;
+        let url = origin.join(path)?;
+        let local =
+            url.origin() == origin.origin() && url.path().starts_with("/api/v1/assets/games/");
+        let artwork = url.scheme() == "https"
+            && url.port().is_none()
+            && url.host_str().is_some_and(|host| {
+                host == "steamgriddb.com" || host.ends_with(".steamgriddb.com")
+            });
+        ensure!(
+            url.username().is_empty() && url.password().is_none() && (local || artwork),
+            "Unexpected game icon URL"
+        );
+        // Artwork is public. Never send the device credential to an image host.
+        let response = self
+            .client
+            .get(url)
+            .timeout(Duration::from_secs(6))
+            .send()?;
+        ensure!(
+            response.status() == StatusCode::OK
+                && matches!(
+                    response
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.split(';').next()),
+                    Some("image/webp" | "image/png" | "image/jpeg")
+                ),
+            "Unexpected game icon type"
+        );
+        const LIMIT: u64 = 2 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        response.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            !bytes.is_empty() && bytes.len() as u64 <= LIMIT,
+            "Invalid game icon"
+        );
+        Ok(bytes)
     }
 
     /// Token inspection gives us a name. The optional profile image lives on
@@ -580,6 +623,35 @@ pub mod tests {
     }
 
     #[test]
+    fn game_icons_use_public_artwork_without_device_credentials() -> Result<()> {
+        let (api, fixture) = test_api();
+        let icon = rune::encode_webp_lossless(1, 1, &[20, 40, 60, 255]).unwrap();
+        let bytes = icon.clone();
+        let path = "/api/v1/assets/games/arena.webp";
+        let worker =
+            std::thread::spawn(move || {
+                let req = request(&fixture);
+                assert_eq!(req.url(), path);
+                assert!(!req.headers().iter().any(|h| h.field.equiv("Authorization")));
+                req.respond(tiny_http::Response::from_data(bytes).with_header(
+                    tiny_http::Header::from_bytes("Content-Type", "image/webp").unwrap(),
+                ))
+                .unwrap();
+            });
+        assert_eq!(api.game_icon(path)?, icon);
+        worker.join().unwrap();
+        for invalid in [
+            "/api/v1/assets/games/../users/avatar.webp",
+            "//other.example/image.png",
+            "https://steamgriddb.com.example/icon.png",
+            "http://cdn2.steamgriddb.com/icon.png",
+        ] {
+            assert!(api.game_icon(invalid).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn avatar_uses_only_public_images_on_the_signed_in_instance() -> Result<()> {
         let (api, fixture) = test_api();
         let photo = rune::encode_webp_lossless(1, 1, &[10, 20, 30, 255]).unwrap();
@@ -843,7 +915,15 @@ pub mod tests {
             reader.poster(listed.id, version)?,
             std::fs::read(std::env::var("SYNC_TEST_POSTER")?)?
         );
-        let cut = Media::Cut(listed.clip.cut_version().context("Missing cut")?.to_owned());
+        let version = listed.clip.cut_version().context("Missing cut")?.to_owned();
+        let active = Arc::new(());
+        let stream = reader.playback(listed.id, version.clone(), Arc::downgrade(&active))?;
+        let expected = std::fs::read(std::env::var("SYNC_TEST_CUT")?)?;
+        assert_eq!(stream.len(), expected.len() as u64);
+        let mut played = vec![0; expected.len()];
+        assert_eq!(stream.read_at(0, &mut played)?, expected.len());
+        assert_eq!(played, expected);
+        let cut = Media::Cut(version);
         let source = reader.original(&owner, &id)?;
         let (saved, snapshot) =
             crate::downloads::save(&reader, &second, &source, &cut, |_, _, _, _| Ok(()))?;

@@ -36,7 +36,7 @@ macOS needs no extra libraries. Rune links the system frameworks and renders wit
 
 Build conventions:
 - Pass `--locked -j 1` to Cargo commands (`cargo build`, `cargo run`, `cargo test`, `cargo clippy`).
-- Rune's default features are off. `metal-backend` and `macos-standard-menus` are on for macOS only. Without them there's no GPU backend, and no Edit menu for copy and paste.
+- Rune's default features are off. Playback uses `media` with `macos-media` on macOS, `windows-media` on Windows and GStreamer on Linux. `metal-backend` and `macos-standard-menus` are on for macOS only. Without them there's no GPU backend, and no Edit menu for copy and paste.
 - `Cargo.toml` pins `rune` (and patches `parley_engine`, `wgpu-hal`, `naga`) to a specific git revision.
 - `[profile.dev]` sets `debug = 0` and compiles `sha2` at `opt-level = 3` so hashing large MP4s stays fast during development.
 
@@ -54,7 +54,8 @@ Build conventions:
 | [src/ui/activity.rs](src/ui/activity.rs) | Activity page with tabs, search and row actions, and the failure count in the tray. |
 | [src/ui/clips.rs](src/ui/clips.rs) | Shared clip titles, links, status, thumbnails, and re-upload controls. |
 | [src/ui/downloads.rs](src/ui/downloads.rs) | Library consent, destination picker and optional archive settings. |
-| [src/browser.rs](src/browser.rs) and [src/ui/browser.rs](src/ui/browser.rs) | Searchable owner catalogue, paginated clip list, session-scoped poster loading, playback and editor links, cut exports and original downloads. |
+| [src/browser.rs](src/browser.rs) and [src/ui/browser.rs](src/ui/browser.rs) | Searchable owner catalogue, paginated clip grid, session-scoped poster and game icon loading, playback and editor links, cut exports and original downloads. |
+| [src/api/playback.rs](src/api/playback.rs) and [src/ui/player.rs](src/ui/player.rs) | Rune playback of local files and authenticated, version-checked byte ranges of the current cut. |
 | [src/scenes.rs](src/scenes.rs) and [src/ui_tests.rs](src/ui_tests.rs) | Debug scene fixtures and headless `rune::Runtime` interaction tests. |
 | [src/worker.rs](src/worker.rs) | Background worker thread owning `library.json` (atomic writes via `NamedTempFile` + `sync_all` + `persist`), exclusive lock file, 10s scan loop, alternating upload and download queues, generation-based cancellation (`AtomicU64`), automatic retries, and manual Upload, Skip, Re-upload and Restore requests. |
 | [src/activity.rs](src/activity.rs) | Activity rows built from the scan, upload history and failures. Holds retry times and explicit requests (`Uploads`), and the `State` methods for filtering, Upload, Skip, Stop and Retry. |
@@ -143,12 +144,12 @@ target/debug/funkbild-sync --scene connect --snap /tmp/connection.png
 To drive the real app from a script, start a debug build with `RUNE_INSPECT_SOCKET=app.sock` and send it JSON-RPC lines such as `{"jsonrpc":"2.0","id":1,"method":"snap","params":{"path":"/tmp/live.png"}}`. Set `HOME` to an empty folder to keep it away from your own library.
 
 Available `--scene` names:
-- Main views: `folders`, `files`, `recent`, `no-clips`, `single`, `no-folders`, `light-no-folders`, `removing`, `paused`, `sync-off`, `upload-all`
+- Main views: `folders`, `folder-children`, `files`, `recent`, `no-clips`, `single`, `no-folders`, `light-no-folders`, `removing`, `paused`, `sync-off`, `upload-all`
 - Activity: `activity`, `light-activity`, `activity-failed`, `activity-search`, `no-activity`, `failed`, `failed-tray`
 - Error states include `error`, `error-tray`, and `sign-in-error`.
-- Library and download scenes include `connect-library`, `empty-library`, `library`, `light-library`, `library-detail`, `save-clip`, `library-error`, `archive`, `light-archive`, `download-setup`, `download-settings`, `reconnect-library`, `downloads`, `light-downloads`, `restore`, `downloading`, `downloading-tray`
+- Library and download scenes include `connect-library`, `empty-library`, `library`, `light-library`, `library-detail`, `library-playing`, `save-clip`, `library-error`, `archive`, `light-archive`, `download-setup`, `download-settings`, `reconnect-library`, `downloads`, `light-downloads`, `restore`, `downloading`, `downloading-tray`
 - Transfers & search: `upload`, `upload-tray`, `upload-history`, `finished-tray`, `game-search`
 - Tray & account: `tray`, `recent-tray`, `no-clips-tray`, `connect`, `reconnect`, `reconnect-tray`, `waiting`, `waiting-tray`, `connected`, `library-account`, `quota`, `unlimited`
 - Light theme: `light`, `light-recent`, `light-tray`, `light-connect`, `light-account`
 
-Set `SYNC_PREVIEW_FILE=/path/to/video.mp4` when rendering `files`, `library`, `recent`, `recent-tray`, `restore`, `upload`, `upload-tray`, `upload-history`, or `finished-tray` to populate thumbnails using real FFmpeg preview extraction. Separate several videos with `:`.
+Set `SYNC_PREVIEW_FILE=/path/to/video.mp4` when rendering `files`, `library`, `library-playing`, `recent`, `recent-tray`, `restore`, `upload`, `upload-tray`, `upload-history`, or `finished-tray` to populate thumbnails using real FFmpeg preview extraction. Separate several videos with `:`.

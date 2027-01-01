@@ -1,8 +1,7 @@
-//! Library mirrors the owner's catalogue. Opening a clip streams its current
-//! cut in Funkbild. Only an explicit save or the archive writes a file.
+//! Library mirrors the owner's catalogue. Only an explicit save or the archive writes a file.
 use super::account::SIGN_IN;
 use super::clips::{amount, clip_time, clip_url};
-use super::icons::{CLIPS, PLAY};
+use super::icons::{CLIPS, GAMEPAD, LEFT};
 use super::primitives::{ButtonStyle, INSET, flex, scroll_list, txt};
 use super::{Palette, place};
 use crate::{
@@ -13,8 +12,6 @@ use crate::{
     recent::{Privacy, Remote, Status},
 };
 use rune::{Color, El, col, el, icon, row};
-
-const SPLIT: f32 = 680.;
 
 fn duration(ms: Option<u64>) -> String {
     ms.map(|n| format!("{}:{:02}", n / 60000, n / 1000 % 60))
@@ -73,37 +70,34 @@ impl Palette {
                 })),
             ));
         }
-        let narrow = self.viewport.0 < SPLIT;
-        let selected = s
+        if let Some((index, entry)) = s
             .browser
             .visible()
-            .find(|r| Some(r.source.id) == s.browser.selected);
-        if narrow && let Some(entry) = selected {
+            .enumerate()
+            .find(|(_, r)| Some(r.source.id) == s.browser.selected)
+        {
+            if s.browser.expanded && s.browser.playback.is_some() {
+                return page.child(self.library_detail(s, entry));
+            }
             return page
-                .gap(6.)
+                .gap(8.)
                 .child(
-                    self.button(
-                        "back-library",
-                        "Back to clips",
-                        ButtonStyle::Quiet,
-                        |s, _| s.browser.selected = None,
-                    )
+                    self.action("back-library", "Back to clips", move |s, tx| {
+                        s.browser.select(None);
+                        let key = format!("library-clip-{index}");
+                        tx.scroll_into_view(key.clone());
+                        tx.focus(key, false);
+                    })
+                    .ml(-INSET)
                     .self_start()
-                    .ml(-INSET),
+                    .gap(4.)
+                    .child(icon(&LEFT, 15.).color(self.muted))
+                    .child(self.hint("Back to clips")),
                 )
                 .child(self.library_detail(s, entry));
         }
-        let current = selected.or_else(|| s.browser.visible().next());
-        let mut left = col().min_h(0.).gap(10.).child(self.library_tools(s));
-        if let Some(entry) = current {
-            left = left.child(self.library_list(s, (!narrow).then_some(entry.source.id)));
-        }
-        if narrow && current.is_some() {
-            return page.child(left.grow(1.));
-        }
-        let detail = if let Some(entry) = current {
-            self.library_detail(s, entry)
-        } else {
+        let mut page = page.child(self.library_tools(s));
+        if s.browser.visible().next().is_none() {
             let (title, detail) = if !s.browser.query.text.trim().is_empty() {
                 ("No matching clips", "Try another title or game.")
             } else {
@@ -122,75 +116,82 @@ impl Palette {
                     ),
                 }
             };
-            self.empty(title, detail)
-        };
-        if narrow {
-            page.child(left).child(detail)
-        } else {
-            page.child(
-                row()
-                    .min_h(0.)
-                    .grow(1.)
-                    .gap(24.)
-                    .child(left.w((self.viewport.0 * 0.35).clamp(276., 392.)))
-                    .child(detail.min_w(0.)),
-            )
+            return page.child(self.empty(title, detail));
         }
-    }
-
-    fn library_list(&self, s: &State, selected: Option<uuid::Uuid>) -> El {
-        let mut list = scroll_list(format!("library-list-{}", s.browser.page))
-            .gap(3.)
-            .pb(14.);
-        for (i, entry) in s.browser.visible().enumerate() {
-            let id = entry.source.id;
-            let clip = &entry.source.clip;
-            let selected = Some(id) == selected;
-            let mut item = self
-                .action(format!("library-clip-{i}"), &clip.title, move |s, _| {
-                    s.browser.selected = Some(id)
-                })
-                .a11y_selected(selected)
-                .h(66.)
-                .gap(12.);
-            if selected {
-                item = item.fill(self.hover);
-            }
-            let subtitle = if clip.status == Status::Ready {
-                clip.game_name().unwrap_or_default()
-            } else {
-                clip.label()
-            };
-            list = list.child(
-                item.child(self.poster(s, entry, false).size(84., 47.))
-                    .child(
-                        col()
-                            .min_w(0.)
-                            .grow(1.)
-                            .gap(4.)
-                            .child(
-                                txt(&clip.title, 13., 600., self.fg)
-                                    .truncate()
-                                    .help_when_truncated(&clip.title),
-                            )
-                            .child(
-                                row()
-                                    .gap(6.)
-                                    .child(self.small(subtitle).grow(1.).min_w(0.).truncate())
-                                    .child(self.small(duration(clip.duration_ms))),
-                            ),
+        page = page.child(
+            scroll_list(format!("library-list-{}", s.browser.page))
+                .pb(20.)
+                .child(
+                    self.clip_grid().children(
+                        s.browser
+                            .visible()
+                            .enumerate()
+                            .map(|(i, entry)| self.library_card(s, i, entry)),
                     ),
-            );
-        }
-        let mut left = col().grow(1.).min_h(0.).gap(4.).child(list);
+                ),
+        );
         if s.browser.pages() > 1 {
-            left = left.child(row().center().mb(10.).child(self.pager(
+            page = page.child(row().center().mb(10.).child(self.pager(
                 s.browser.page,
                 s.browser.pages(),
                 State::show_library_page,
             )));
         }
-        left
+        page
+    }
+
+    fn library_card(&self, s: &State, i: usize, entry: &Row) -> El {
+        let id = entry.source.id;
+        let clip = &entry.source.clip;
+        let version = clip.source_version.clone().filter(|v| {
+            !v.is_empty()
+                && clip.status == Status::Ready
+                && clip.media_kind.as_deref() != Some("image")
+        });
+        let mut picture = self.poster(s, entry, false).w_full().aspect_ratio(16. / 9.);
+        if let Some(ms) = clip.duration_ms {
+            picture = picture.child(
+                row()
+                    .pin(None, None, Some(7.), Some(7.))
+                    .px(5.)
+                    .h(19.)
+                    .center_y()
+                    .radius(4.)
+                    .fill(Color::BLACK.alpha(0.78))
+                    .child(txt(duration(Some(ms)), 12., 600., Color::WHITE)),
+            );
+        }
+        let date = clip
+            .posted_at()
+            .map(|at| clip_time(at, time::OffsetDateTime::now_utc()))
+            .unwrap_or_default();
+        let info = if clip.status == Status::Ready {
+            row()
+                .center_y()
+                .gap(6.)
+                .children(self.game_icon(s, entry, 16.))
+                .child(
+                    self.hint(clip.game_name().unwrap_or_default())
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .child(self.small(date))
+        } else {
+            row().child(self.hint(clip.label()))
+        };
+        self.clip_card(
+            format!("library-clip-{i}"),
+            &clip.title,
+            picture,
+            info,
+            move |s, _| {
+                s.browser.select(Some(id));
+                if let Some(version) = &version {
+                    s.play_clip(id, version.clone());
+                }
+            },
+        )
     }
 
     fn library_tools(&self, s: &State) -> El {
@@ -234,10 +235,39 @@ impl Palette {
             .h(32.)
             .padding(8.),
         );
-        col().gap(8.).child(search).child(tabs)
+        if self.viewport.0 < 600. {
+            col().gap(8.).child(search).child(tabs)
+        } else {
+            row()
+                .center_y()
+                .child(tabs)
+                .child(flex())
+                .child(search.w((self.viewport.0 * 0.3).clamp(210., 340.)))
+        }
     }
 
-    fn poster(&self, s: &State, entry: &Row, large: bool) -> El {
+    fn game_icon(&self, s: &State, entry: &Row, size: f32) -> Option<El> {
+        let clip = &entry.source.clip;
+        clip.game_name().filter(|n| !n.is_empty())?;
+        let image = clip
+            .game_ref
+            .as_ref()
+            .and_then(|g| g.icon_url.as_ref())
+            .and_then(|url| s.browser.icons.get(url))
+            .filter(|image| image.size().is_some());
+        Some(
+            if let Some(image) = image {
+                el().size(size, size)
+                    .clip_rounded(3.)
+                    .pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
+            } else {
+                icon(&GAMEPAD, size.min(26.)).color(self.faint)
+            }
+            .a11y_hidden(),
+        )
+    }
+
+    pub(super) fn poster(&self, s: &State, entry: &Row, large: bool) -> El {
         let id = entry.source.id;
         let frame = el().fill(self.raised).clip_rounded(6.).radius(6.);
         if let Some((_, image)) = s.browser.posters.get(&id) {
@@ -268,91 +298,71 @@ impl Palette {
             .gap(if short { 8. } else { 12. })
             .pb(if short { 10. } else { 20. });
         // Leave room for metadata, actions and the optional transfer bar.
-        let mut reserved = if short { 174. } else { 196. };
-        if self.viewport.0 < SPLIT {
-            reserved += 38.; // Back to clips
-        }
+        let mut reserved = if short { 208. } else { 236. };
         if s.progress.is_some() || s.sign_in.is_some() {
             reserved += super::bar::BAR_HEIGHT;
         }
-        let mut poster = self
-            .poster(s, entry, true)
-            .w_full()
-            .aspect_ratio(16. / 9.)
-            .max_h((self.viewport.1 - reserved).max(88.));
         let ready = clip.status == Status::Ready;
-        if ready && let Some(link) = url.clone() {
-            let image = clip.media_kind.as_deref() == Some("image");
-            let watch = if image {
-                "View on Funkbild"
+        let expanded = s.browser.expanded && s.browser.playback.is_some();
+        let height = self.viewport.1
+            - if expanded {
+                92. + if s.progress.is_some() {
+                    super::bar::BAR_HEIGHT
+                } else {
+                    0.
+                }
             } else {
-                "Watch on Funkbild"
+                reserved
             };
-            poster = poster
-                .key("watch")
-                .label(watch)
-                .help(watch)
-                .role("link")
-                .focusable(true)
-                .press_on_return()
-                .hover_brightness(1.05)
-                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                    if tx.open_url(&link).is_err() {
-                        s.error = "Unable to open Funkbild".into()
-                    }
-                })
-                .child(
-                    row()
-                        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-                        .center()
-                        .child(if image {
-                            row()
-                                .fill(self.fg)
-                                .radius(8.)
-                                .px(14.)
-                                .h(34.)
-                                .center_y()
-                                .child(txt(watch, 13., 600., self.on_ink))
-                        } else {
-                            row()
-                                .size(48., 48.)
-                                .radius(24.)
-                                .center()
-                                .fill(Color::BLACK.alpha(0.62))
-                                .child(icon(&PLAY, 24.).color(Color::WHITE).a11y_hidden())
-                        }),
-                );
+        let poster = if ready && let Some(link) = url.clone() {
+            self.player(s, entry, link, height)
+        } else {
+            self.poster(s, entry, true)
+                .w_full()
+                .aspect_ratio(16. / 9.)
+                .max_h(height.max(88.))
+        };
+        if expanded {
+            return col().grow(1.).min_h(0.).center().child(poster);
         }
         let when = clip
             .posted_at()
             .map(|at| clip_time(at, time::OffsetDateTime::now_utc()))
             .unwrap_or_default();
         detail = detail.child(poster).child(
-            col()
-                .gap(4.)
+            row()
+                .center_y()
+                .gap(12.)
+                .children(self.game_icon(s, entry, 38.))
                 .child(
-                    row()
-                        .gap(10.)
-                        .center_y()
+                    col()
+                        .min_w(0.)
+                        .grow(1.)
+                        .gap(4.)
                         .child(
-                            txt(&clip.title, 18., 600., self.fg)
-                                .grow(1.)
-                                .min_w(0.)
-                                .truncate()
-                                .help_when_truncated(&clip.title),
+                            row()
+                                .gap(10.)
+                                .center_y()
+                                .child(
+                                    txt(&clip.title, 18., 600., self.fg)
+                                        .grow(1.)
+                                        .min_w(0.)
+                                        .truncate()
+                                        .help_when_truncated(&clip.title),
+                                )
+                                .child(self.small(clip.label())),
                         )
-                        .child(self.small(clip.label())),
-                )
-                .child(
-                    row()
-                        .gap(12.)
                         .child(
-                            self.hint(clip.game_name().unwrap_or_default())
-                                .grow(1.)
-                                .min_w(0.)
-                                .truncate(),
-                        )
-                        .child(self.small(when)),
+                            row()
+                                .gap(12.)
+                                .child(
+                                    self.hint(clip.game_name().unwrap_or_default())
+                                        .grow(1.)
+                                        .min_w(0.)
+                                        .truncate(),
+                                )
+                                .child(self.small(when)),
+                        ),
                 ),
         );
         if clip.status == Status::Failed
@@ -402,7 +412,7 @@ impl Palette {
                 ));
                 if let Some(version) = clip.cut_version() {
                     let version = version.to_owned();
-                    if self.viewport.0 < 760. {
+                    if self.viewport.0 < 510. {
                         detail = detail.child(actions);
                         actions = row().child(flex());
                     }
@@ -420,7 +430,7 @@ impl Palette {
                     "Download",
                     ButtonStyle::Primary,
                     move |s, _| {
-                        s.browser.selected = Some(selected);
+                        s.browser.select(Some(selected));
                         s.browser.saving = Some(selected);
                     },
                 ));

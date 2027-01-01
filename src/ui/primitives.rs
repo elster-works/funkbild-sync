@@ -8,8 +8,6 @@ use rune::{
 pub(super) const PAGE_GAP: f32 = 16.;
 /// Widest a page of questions gets.
 pub(super) const FORM: f32 = 600.;
-/// Shared width of trailing row actions and the status that replaces them.
-pub(super) const SLOT: f32 = 128.;
 /// Padding inside a control. Column labels use it to line up with the text.
 pub(super) const INSET: f32 = 10.;
 

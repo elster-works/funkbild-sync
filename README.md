@@ -6,7 +6,7 @@
 
 <p align="center">
   Upload MP4 recordings to your <a href="https://github.com/elster-works/funkbild">Funkbild</a> server as private drafts.<br />
-  Browse your library, watch clips on Funkbild and save a cut or the full original.
+  Browse your library, play clips in Sync and save a cut or the full original.
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@ Funkbild Sync is still early. You need a self-hosted [Funkbild](https://github.c
 
 Pick your recording folders, enable uploads for the games you want, then turn on **Automatic sync** in the account menu. Every folder starts off and only watches for new MP4s, so Desktop clips stay local and older recordings stay put until you upload them yourself. Drafts stay private until you share them in Funkbild, and SHA-256 hashing keeps renamed files from uploading twice.
 
-Choose **Sign in with Library** to approve draft uploads and clip browsing together. Open **Library** to browse clips from all your devices. Watch or retrim them in Funkbild, save individual MP4s, or choose **Keep originals** under **Folders → Manage downloads** for an offline collection. Browsing needs no recording or download folder.
+Choose **Sign in with Library** to approve draft uploads and clip browsing together. Open **Library** to browse clips from all your devices. Play a clip in Sync, edit it in your browser, save individual MP4s, or choose **Keep originals** under **Folders → Manage downloads** for an offline collection. Browsing needs no recording or download folder.
 
 Sync never modifies or deletes your recordings. Deleting a clip in Funkbild leaves the local file alone, and deleting a local file leaves Funkbild alone.
 

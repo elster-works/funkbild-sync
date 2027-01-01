@@ -36,6 +36,22 @@ pub(super) const SCENES: &[Scene] = &[
         sample_library(s);
         s.browser.selected = Some(uuid::Uuid::from_u128(1));
     }),
+    ("library-playing", |s| {
+        sample_library(s);
+        let id = uuid::Uuid::from_u128(1);
+        s.play_clip(id, "ab0123456789abcd".into());
+        if let Some(path) = preview_files().first() {
+            let player = rune::Player::file(path);
+            player.play();
+            let playback = s.browser.playback.as_mut().unwrap();
+            playback.failed = false;
+            playback.player = Some(player);
+        }
+    }),
+    ("folder-children", |s| {
+        sample(s);
+        s.browse(s.lib.roots.first().cloned(), 0);
+    }),
     ("save-clip", |s| {
         sample_library(s);
         s.browser.selected = Some(uuid::Uuid::from_u128(1));

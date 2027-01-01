@@ -12,6 +12,14 @@
         lib.genAttrs [ "x86_64-linux" "aarch64-darwin" ] (system: f nixpkgs.legacyPackages.${system});
 
       # Rune loads these at runtime on Linux.
+      gstPlugins = pkgs: with pkgs.gst_all_1; [
+        gstreamer
+        gst-plugins-base
+        gst-plugins-good
+        gst-plugins-bad
+        gst-libav
+      ];
+      gstPath = pkgs: lib.makeSearchPath "lib/gstreamer-1.0" (gstPlugins pkgs);
       libraries =
         pkgs:
         lib.optionals pkgs.stdenv.hostPlatform.isLinux (
@@ -19,6 +27,9 @@
           [
             dbus
             fontconfig
+            glib
+            gst_all_1.gstreamer
+            gst_all_1.gst-plugins-base
             libGL
             libx11
             libxcb
@@ -34,7 +45,10 @@
     in
     {
       packages = eachSystem (pkgs: rec {
-        funkbild-sync = pkgs.callPackage ./packaging/nix/package.nix { libraries = libraries pkgs; };
+        funkbild-sync = pkgs.callPackage ./packaging/nix/package.nix {
+          libraries = libraries pkgs;
+          gstPluginPath = gstPath pkgs;
+        };
         default = funkbild-sync;
       });
 
@@ -52,6 +66,7 @@
           buildInputs = libraries pkgs;
           env = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             LD_LIBRARY_PATH = lib.makeLibraryPath (libraries pkgs);
+            GST_PLUGIN_SYSTEM_PATH_1_0 = gstPath pkgs;
             # Opt into software rendering with VK_DRIVER_FILES=$LAVAPIPE_ICD.
             LAVAPIPE_ICD = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.x86_64.json";
           };

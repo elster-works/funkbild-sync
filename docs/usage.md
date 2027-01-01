@@ -54,9 +54,11 @@ Open **Library** and search by title or game. **All clips** includes private dra
 
 If you're still signed in with an older upload-only session, Library shows the last 20 clips synced on this computer. Choose [**Sign in with Library**](images/connect-library.png) and approve both permissions for the same account. Cancelling leaves your current access in place.
 
-No folders are needed to browse. Sync fetches clip details and thumbnails without automatically saving videos. Select a clip and click its preview to stream the current cut, or **Edit in Funkbild** to open the editor and change the trim. Both open your browser, where you may need to sign in. The editor uses your browser account. Sync never asks for edit permissions.
+Click a video in the grid to play the current cut in Sync. No folder is required. Playback streams the clip without saving it. Use the timeline to seek, Space to pause or resume, and the arrow keys to skip five seconds. **Back to clips** returns to the same search, filter and page. Escape closes the expanded view first, then returns to the grid.
 
-<img src="images/library.png" width="900" alt="Library with a private clip selected and actions to watch, edit or download it." />
+Choose **Edit in Funkbild** to change the trim in your browser. The editor uses your browser account, so you may need to sign in there. Sync never asks for edit permissions.
+
+<img src="images/library.png" width="900" alt="Library grid with game names, durations and a search field." />
 
 ### Save a clip
 
@@ -76,8 +78,8 @@ To stop, select **Only clips I choose** and click **Stop automatic downloads**. 
 
 ## Browse recordings
 
-- Click a folder name or clip count to see recordings, newest first, 20 per page. This works for disabled and paused folders too.
-- Click a recording to play it in your default player. Open folder launches your file manager, and clicking the status under On Funkbild opens the clip in your browser.
+- Click a folder name or clip count to browse subfolders and recordings, newest first, 20 recordings per page. Click a folder in the breadcrumb trail to go back up. Browsing works for paused folders and folders with uploads off.
+- Click a recording to play the local file in Sync. **Open file** uses your default player, **Open folder** launches your file manager, and clicking a clip’s sharing status opens Funkbild in your browser.
 - The tray shows the latest three clips synced on this device that are still available on Funkbild. Library and the tray sort by publication date, or creation date for unpublished clips. Downloading or restoring a clip keeps that date. After a week, Sync switches to the calendar date in your time zone.
 
 Sync matches files by path, size, and modification time. Edits on Funkbild never rename local files or change folder links. Sync checks for updated titles, games, visibility, and processing status when you open a view, then every 10 seconds while processing and every five minutes after that.
@@ -121,9 +123,11 @@ Funkbild reserves space for new uploads and checks quota again when finalizing. 
 
 Downloads also need free space on your machine. Sync leaves at least 100 MiB free when planning each download.
 
-### A preview is dark or the browser cannot play the clip
+### A preview is dark or a clip won’t play
 
 Sync looks for a clear frame near the end of the recording, then checks the beginning. It can brighten shadows for local thumbnails without touching the video, and it skips nearly black frames when making a small JPEG for Funkbild's upload queue.
+
+If the system video decoder cannot play a clip, choose **Watch in browser** in Library or **Open file** for a local recording. On Linux, Sync uses GStreamer and its codec plugins. The Nix package includes them.
 
 On servers that defer encoding, Funkbild's editor plays the original until you trim or share the clip. Until then your browser needs to support the original codec. See [Funkbild's recording guide](https://github.com/elster-works/funkbild/blob/main/docs/recording.md) for capture settings and audio tracks.
 

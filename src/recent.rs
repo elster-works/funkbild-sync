@@ -112,6 +112,8 @@ pub enum Privacy {
 pub struct GameRef {
     pub name: String,
     pub slug: String,
+    #[serde(rename = "iconUrl", skip_serializing_if = "Option::is_none")]
+    pub icon_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

@@ -10,6 +10,7 @@ mod folders;
 mod history;
 mod icons;
 mod picker;
+mod player;
 mod primitives;
 mod recordings;
 mod theme;
@@ -213,11 +214,13 @@ impl Palette {
             .grow(1.)
             .min_h(0.)
             .w_full()
-            .max_w(if s.page == Page::Library && s.lib.library.is_some() {
-                1440.
-            } else {
-                COLUMN
-            })
+            .max_w(
+                if s.folder.is_some() || s.page == Page::Library && s.lib.library.is_some() {
+                    1680.
+                } else {
+                    COLUMN
+                },
+            )
             .px(self.margin())
             .pt(if self.viewport.1 < 440. { 14. } else { 20. })
             .gap(12.)

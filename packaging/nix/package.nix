@@ -11,6 +11,7 @@
   pkg-config,
   xdg-utils,
   libraries,
+  gstPluginPath,
 }:
 
 let
@@ -87,6 +88,7 @@ rustPlatform.buildRustPackage {
     install -Dm644 assets/icon.png "$out/share/icons/hicolor/512x512/apps/${appId}.png"
     wrapProgram "$out/bin/${manifest.name}" \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath libraries}" \
+      --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : "${gstPluginPath}" \
       --prefix PATH : "${
         lib.makeBinPath [
           ffmpeg-headless

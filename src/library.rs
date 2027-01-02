@@ -152,6 +152,10 @@ fn read_roots<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet<PathBuf
 }
 
 impl Library {
+    pub fn has_session(&self) -> bool {
+        self.signed_in && self.library.is_some()
+    }
+
     pub fn first_sign_in(&self) -> bool {
         !self.signed_in
             && self.instance.is_empty()
@@ -416,16 +420,7 @@ impl Library {
 
     pub fn load(path: &Path) -> Result<Self> {
         match fs::read(path) {
-            Ok(bytes) => {
-                let mut lib: Self =
-                    serde_json::from_slice(&bytes).context("Cannot read saved library")?;
-                // Before Library, a saved destination was also the explicit
-                // opt-in to read access and automatic original downloads.
-                if lib.library.is_none() && lib.downloads.is_some() {
-                    lib.library = Some(LibraryMode::KeepOriginals);
-                }
-                Ok(lib)
-            }
+            Ok(bytes) => serde_json::from_slice(&bytes).context("Cannot read saved library"),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
         }
@@ -562,7 +557,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_library_approval_survives_restart_without_enabling_downloads() -> Result<()> {
+    fn first_sign_in_survives_restart_without_enabling_downloads() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("library.json");
         let mut lib = Library::default();
@@ -574,6 +569,7 @@ mod tests {
         lib.save(&path)?;
         let mut saved = Library::load(&path)?;
         assert!(!saved.first_sign_in());
+        assert!(saved.has_session());
         assert_eq!(saved.library, Some(LibraryMode::OnDemand));
         assert!(saved.downloads.is_none() && !saved.archive() && !saved.running);
         saved.library = Some(LibraryMode::KeepOriginals);
@@ -587,19 +583,21 @@ mod tests {
     }
 
     #[test]
-    fn migrate_only_existing_downloaders_and_preserve_explicit_on_demand() -> Result<()> {
+    fn a_saved_destination_does_not_enable_automatic_downloads() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("library.json");
         for old in [None, Some(tmp.path().to_path_buf())] {
             let mut raw = serde_json::to_value(Library {
+                signed_in: true,
                 downloads: old.clone(),
                 ..Default::default()
             })?;
             raw.as_object_mut().unwrap().remove("library");
             fs::write(&path, serde_json::to_vec(&raw)?)?;
             let mut lib = Library::load(&path)?;
-            assert_eq!(lib.archive(), old.is_some());
-            assert_eq!(lib.library.is_some(), old.is_some());
+            assert!(!lib.archive());
+            assert_eq!(lib.library, None);
+            assert!(!lib.has_session());
             lib.library = Some(LibraryMode::OnDemand);
             lib.save(&path)?;
             let saved = Library::load(&path)?;

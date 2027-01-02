@@ -15,11 +15,6 @@ pub(super) const SCENES: &[Scene] = &[
         no_folders(s);
         s.compact = true;
     }),
-    ("connect-library", |s| {
-        sample(s);
-        s.recent.clear();
-        s.page = Page::Library;
-    }),
     ("library", sample_library),
     ("empty-library", |s| {
         sample(s);
@@ -60,7 +55,7 @@ pub(super) const SCENES: &[Scene] = &[
     ("library-error", |s| {
         sample(s);
         s.page = Page::Library;
-        s.error = "Sign-in declined. Upload-only access is unchanged.".into();
+        s.error = "Could not load your clips.".into();
     }),
     ("download-setup", |s| {
         sample_library(s);
@@ -402,7 +397,8 @@ pub(super) fn sample_library(s: &mut State) {
             "title":title,"game":game,"status":"ready","privacy": if i==1 {"public"} else {"private"},
             "createdAt":"2021-10-14T12:00:00Z", "mediaKind":"video","sourceContentType":"video/mp4",
             "sourceSizeBytes":540_000_000,"sourceDurationMs":180000,"durationMs":if i==0 {18000}else{180000},
-            "trimStartMs":(i==0).then_some(152000),"sourceVersion":"ab0123456789abcd"
+            "trimStartMs":(i==0).then_some(152000),"sourceVersion":"ab0123456789abcd",
+            "renditions":[{"name":"720p","height":720,"version":"sample720"},{"name":"480p","height":480,"version":"sample480"}]
         })).unwrap();
         rows.push(Row {
             source: api::LibraryClip {

@@ -32,58 +32,28 @@ const TOKEN: &str = "/auth/token";
 const DEVICE_NAME: &str = "Funkbild Sync";
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Access {
-    /// Only for restoring existing upload-only sessions.
-    Upload,
-    Library,
+pub(super) const PERMISSIONS: &[&str] = &[READ_PERMISSION, DRAFT_PERMISSION];
+
+fn validate(session: &Value) -> Result<()> {
+    let expected = PERMISSIONS;
+    ensure!(
+        session["permissions"].as_array().is_some_and(|granted| {
+            granted.len() == expected.len()
+                && expected.iter().all(|p| granted.iter().any(|g| g == p))
+        }),
+        "Approve only read access and private draft uploads for Funkbild Sync."
+    );
+    let expiry = OffsetDateTime::parse(session["expiresAt"].as_str().unwrap_or_default(), &Rfc3339)
+        .context("Invalid Funkbild session expiry")?;
+    ensure!(expiry > OffsetDateTime::now_utc(), SessionExpired);
+    Ok(())
 }
 
-impl Access {
-    pub fn for_library(enabled: bool) -> Self {
-        if enabled { Self::Library } else { Self::Upload }
-    }
-
-    pub(super) fn permissions(self) -> &'static [&'static str] {
-        match self {
-            Self::Upload => &[DRAFT_PERMISSION],
-            Self::Library => &[READ_PERMISSION, DRAFT_PERMISSION],
-        }
-    }
-
-    fn validate(self, session: &Value) -> Result<()> {
-        let expected = self.permissions();
-        ensure!(
-            session["permissions"].as_array().is_some_and(|granted| {
-                granted.len() == expected.len()
-                    && expected.iter().all(|p| granted.iter().any(|g| g == p))
-            }),
-            match self {
-                Self::Upload =>
-                    "The saved draft-only session has different permissions. Sign in again.",
-                Self::Library => "Approve only read access and private draft uploads for Library.",
-            }
-        );
-        let expiry =
-            OffsetDateTime::parse(session["expiresAt"].as_str().unwrap_or_default(), &Rfc3339)
-                .context("Invalid Funkbild session expiry")?;
-        ensure!(expiry > OffsetDateTime::now_utc(), SessionExpired);
-        Ok(())
-    }
-
-    // Keep an existing session usable until the worker has saved the new mode.
-    // Reuse the legacy keyring suffix so existing downloaders stay connected.
-    fn entry(self, origin: &str, account: &str) -> Result<keyring::Entry> {
-        let suffix = if self == Self::Library {
-            "/two-way"
-        } else {
-            ""
-        };
-        Ok(keyring::Entry::new(
-            "Funkbild Sync",
-            &format!("{origin}/{account}{suffix}"),
-        )?)
-    }
+fn entry(origin: &str, account: &str) -> Result<keyring::Entry> {
+    Ok(keyring::Entry::new(
+        "Funkbild Sync",
+        &format!("{origin}/{account}/two-way"),
+    )?)
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -209,10 +179,9 @@ fn valid_secret(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
 }
 impl Api {
-    pub fn restore(server: &str, account: &str, access: Access) -> Result<(Self, Account)> {
+    pub fn restore(server: &str, account: &str) -> Result<(Self, Account)> {
         let origin = origin(server)?;
-        let token = access
-            .entry(&origin, account)?
+        let token = entry(&origin, account)?
             .get_password()
             .context("Unlock the system keyring or sign in again")?;
         ensure!(valid_secret(&token), "Invalid saved session");
@@ -220,7 +189,6 @@ impl Api {
             client: client()?,
             origin,
             token,
-            access,
         };
         discover(&api.client, &api.origin)?;
         let user = api.account()?;
@@ -233,7 +201,7 @@ impl Api {
             session["kind"] == "device",
             "Reconnect to Funkbild with a device session."
         );
-        self.access.validate(&session)?;
+        validate(&session)?;
         let user: Account =
             serde_json::from_value(session["user"].clone()).context("Invalid Funkbild account")?;
         ensure!(
@@ -256,9 +224,7 @@ impl Api {
     }
     pub fn disconnect(&self, account: &str) -> Result<()> {
         let result = self.revoke();
-        self.access
-            .entry(&self.origin, account)?
-            .delete_credential()?;
+        entry(&self.origin, account)?.delete_credential()?;
         result
     }
     /// Reconnecting an existing Library keeps its account and download settings.
@@ -281,10 +247,8 @@ impl Api {
             let _ = api.revoke();
             bail!("Approve with the same Funkbild account to keep your sync folders.");
         }
-        if let Err(e) = api
-            .access
-            .entry(&api.origin, &account.id)
-            .and_then(|store| Ok(store.set_password(&api.token)?))
+        if let Err(e) =
+            entry(&api.origin, &account.id).and_then(|store| Ok(store.set_password(&api.token)?))
         {
             let _ = api.revoke();
             return Err(e.context("Cannot save session in system keyring"));
@@ -297,7 +261,6 @@ impl Api {
         progress: impl Fn(SignIn),
         open: impl FnOnce(&Url) -> Result<()>,
     ) -> Result<(Self, Account)> {
-        let access = Access::Library;
         let origin = origin(server)?;
         let client = client()?;
         discover(&client, &origin)?;
@@ -313,7 +276,7 @@ impl Api {
         url.query_pairs_mut()
             .append_pair("redirect_uri", &redirect)
             .append_pair("state", &state)
-            .append_pair("scope", &access.permissions().join(" "))
+            .append_pair("scope", &PERMISSIONS.join(" "))
             .append_pair("device_name", DEVICE_NAME)
             .append_pair("code_challenge", &challenge)
             .append_pair("code_challenge_method", "S256");
@@ -365,10 +328,9 @@ impl Api {
                 client,
                 origin,
                 token,
-                access,
             };
             let validated = (|| -> Result<Account> {
-                access.validate(&result)?;
+                validate(&result)?;
                 let account = api.account()?;
                 ensure!(!cancel(), "Sign-in cancelled");
                 Ok(account)
@@ -408,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn library_grants_require_both_permissions_and_nothing_more() {
+    fn device_grants_require_both_permissions_and_nothing_more() {
         let session =
             |permissions| json!({"permissions":permissions, "expiresAt":"2099-01-01T00:00:00Z"});
         for value in [
@@ -416,8 +378,7 @@ mod tests {
             json!([READ_PERMISSION, DRAFT_PERMISSION]),
         ] {
             let grant = session(value);
-            assert!(Access::Library.validate(&grant).is_ok());
-            assert!(Access::Upload.validate(&grant).is_err());
+            assert!(validate(&grant).is_ok());
         }
         for value in [
             json!([DRAFT_PERMISSION]),
@@ -428,7 +389,7 @@ mod tests {
             json!(["clips:upload", READ_PERMISSION]),
             Value::Null,
         ] {
-            assert!(Access::Library.validate(&session(value)).is_err());
+            assert!(validate(&session(value)).is_err());
         }
     }
 
@@ -575,15 +536,17 @@ mod tests {
     }
 
     #[test]
-    fn introspection_requires_an_unexpired_draft_only_device() {
+    fn introspection_requires_an_unexpired_device_with_both_permissions() {
         let (api, fixture) = test_api();
         let server = std::thread::spawn(move || {
             let valid = json!({"kind":"device", "user":{"id":Uuid::new_v4().to_string(),"username":"player","displayName":"Alex Walker"},
-                "permissions":[DRAFT_PERMISSION],"expiresAt":"2099-01-01T00:00:00Z"});
+                "permissions":PERMISSIONS,"expiresAt":"2099-01-01T00:00:00Z"});
             for (field, value) in [
                 ("extra", json!(true)),
                 ("kind", json!("api_token")),
                 ("permissions", json!([])),
+                ("permissions", json!([DRAFT_PERMISSION])),
+                ("permissions", json!([READ_PERMISSION])),
                 ("permissions", json!(["clips:upload"])),
                 ("permissions", json!([DRAFT_PERMISSION, "clips:upload"])),
                 ("permissions", json!("upload_draft")),
@@ -603,12 +566,12 @@ mod tests {
         assert_eq!(account.username, "player");
         assert_eq!(account.name(), "Alex Walker");
         assert!(api.account().unwrap_err().to_string().contains("device"));
-        for _ in 0..4 {
+        for _ in 0..6 {
             assert!(
                 api.account()
                     .unwrap_err()
                     .to_string()
-                    .contains("draft-only")
+                    .contains("read access")
             );
         }
         assert!(api.account().unwrap_err().is::<SessionExpired>());

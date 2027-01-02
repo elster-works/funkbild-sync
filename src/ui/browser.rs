@@ -1,5 +1,4 @@
 //! Library mirrors the owner's catalogue. Only an explicit save or the archive writes a file.
-use super::account::SIGN_IN;
 use super::clips::{amount, clip_time, clip_url};
 use super::icons::{CLIPS, GAMEPAD, LEFT};
 use super::primitives::{ButtonStyle, INSET, flex, scroll_list, txt};
@@ -21,41 +20,8 @@ fn duration(ms: Option<u64>) -> String {
 impl Palette {
     pub(super) fn library(&self, s: &State) -> El {
         let page = col().key("library-page").grow(1.).min_h(0.).gap(14.);
-        if !s.connected {
-            return page.child(self.recent_grid(s, None));
-        }
-        if s.lib.library.is_none() {
-            let title = "Browse clips from every device";
-            let detail = "Use the same account to approve access to all your clips, including private drafts. You choose what to download.";
-            let connect = s.sign_in.is_none().then(|| {
-                self.button("connect-library", SIGN_IN, ButtonStyle::Primary, |s, _| {
-                    s.connect_library()
-                })
-            });
-            if s.recent_rows(false).next().is_none() {
-                return page.child(self.introduction(&CLIPS, title, detail, connect));
-            }
-            // Scroll the prompt with recent clips so a short window can
-            // still show a full card, even with an error banner.
-            let words = col()
-                .min_w(0.)
-                .gap(4.)
-                .child(txt(title, 15., 600., self.fg))
-                .child(self.prose(detail));
-            let intro = if self.viewport.0 < 620. {
-                col()
-                    .gap(10.)
-                    .child(words)
-                    .children(connect.map(El::self_start))
-            } else {
-                row()
-                    .w_full()
-                    .gap(22.)
-                    .center_y()
-                    .child(words.grow(1.))
-                    .children(connect)
-            };
-            return page.child(self.recent_grid(s, Some(intro)));
+        if !s.connected || s.lib.library.is_none() {
+            return page.child(self.recent_grid(s));
         }
         let Some(rows) = &s.browser.rows else {
             return page.child(self.empty("Checking your library…", ""));
@@ -252,7 +218,7 @@ impl Palette {
         let image = clip
             .game_ref
             .as_ref()
-            .and_then(|g| g.icon_url.as_ref())
+            .and_then(|g| g.artwork())
             .and_then(|url| s.browser.icons.get(url))
             .filter(|image| image.size().is_some());
         Some(
@@ -269,19 +235,38 @@ impl Palette {
 
     pub(super) fn poster(&self, s: &State, entry: &Row, large: bool) -> El {
         let id = entry.source.id;
-        let frame = el().fill(self.raised).clip_rounded(6.).radius(6.);
-        if let Some((_, image)) = s.browser.posters.get(&id) {
+        let mut frame = el().fill(self.raised).clip_rounded(6.).radius(6.);
+        let image = s.browser.posters.get(&id).map(|(_, image)| image);
+        // Decode can finish a frame before the texture is drawable. Keep the
+        // placeholder behind the poster until the GPU has it.
+        if !image.is_some_and(rune::Image::is_resident) {
+            if let Some(pixels) = entry
+                .source
+                .clip
+                .thumb_blur_hash
+                .as_ref()
+                .and_then(|hash| s.browser.placeholders.get(hash))
+                .and_then(Option::as_ref)
+            {
+                frame = frame.pixels_fit(pixels, rune::SurfaceFit::Fill);
+            } else if large {
+                frame = frame.child(self.water());
+            } else {
+                frame = frame.child(self.missing_picture(&id.to_string()));
+            }
+        }
+        if let Some(image) = image {
             let fit = if large {
                 rune::SurfaceFit::Fit
             } else {
                 rune::SurfaceFit::Fill
             };
-            frame.pixels_fit(image.pixels(), fit)
-        } else if large {
-            frame.child(self.water())
-        } else {
-            frame.child(self.missing_picture(&id.to_string()))
+            frame = frame.child(
+                el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                    .pixels_fit(image.pixels(), fit),
+            );
         }
+        frame
     }
 
     fn library_detail(&self, s: &State, entry: &Row) -> El {

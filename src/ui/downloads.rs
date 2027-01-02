@@ -2,23 +2,11 @@
 use super::clips::amount;
 use super::primitives::{ButtonStyle, FORM, PAGE_GAP, counted, flex, scroll_list, txt};
 use super::{Palette, name, place};
-use crate::{
-    Command, LibraryMode, Page, State,
-    api::{Media, SignIn},
-};
+use crate::{Command, LibraryMode, Page, State, api::Media};
 use rune::{El, col, el, row};
 use std::path::{Path, PathBuf};
 
 impl State {
-    pub(super) fn connect_library(&mut self) {
-        if self.connected && self.sign_in.is_none() && self.lib.library.is_none() {
-            self.account_open = false;
-            self.error.clear();
-            self.sign_in = Some(SignIn::Checking);
-            self.send(Command::ConnectLibrary);
-        }
-    }
-
     pub(super) fn save_media(&mut self, id: String, media: Media) {
         self.browser.saving = None;
         if !self.connected || self.lib.library.is_none() || self.sign_in.is_some() {

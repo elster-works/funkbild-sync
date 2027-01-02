@@ -5,7 +5,7 @@
 ## Connect to Funkbild
 
 1. Enter your server's public address, such as `clips.example.org`. Sync connects over HTTPS. For a server on this computer, type the full address, such as `http://localhost:2552`.
-2. Click **Sign in with Library**. Approve both reading clips and uploading private drafts in your browser. You can browse immediately, even without a recording or download folder.
+2. Click **Sign in**. Approve both reading clips and uploading private drafts in your browser. You can browse immediately, even without a recording or download folder.
 3. Click your profile picture or initials in the top right to check storage, manage automatic sync, change appearance, or sign out. **Open web app in browser** opens the Funkbild instance shown under it. You can revoke access in the web app's security settings.
 
 <img src="images/account.png" width="720" alt="The account menu shows storage usage, the web app at funkbild.example and the Automatic sync switch." />
@@ -52,9 +52,7 @@ Copy link appears next to published and unlisted clips here, in Library, and in 
 
 Open **Library** and search by title or game. **All clips** includes private drafts and clips from other devices. **Local originals** shows clips Sync can match to files on this computer. **Missing** lists previously paired originals you can restore.
 
-If you're still signed in with an older upload-only session, Library shows the last 20 clips synced on this computer. Choose [**Sign in with Library**](images/connect-library.png) and approve both permissions for the same account. Cancelling leaves your current access in place.
-
-Click a video in the grid to play the current cut in Sync. No folder is required. Playback streams the clip without saving it. Use the timeline to seek, Space to pause or resume, and the arrow keys to skip five seconds. **Back to clips** returns to the same search, filter and page. Escape closes the expanded view first, then returns to the grid.
+Click a video in the grid to play the current cut in Sync. No folder is required. Playback streams the clip without saving it. Use the timeline to seek, Space to pause or resume, and the arrow keys to skip five seconds. Drag the volume slider or click the speaker to mute. Select **1×** to change playback speed. Sync starts with the standard dynamic range rendition closest to 720p when available. Click the current quality to choose another resolution or **Source**. **Back to clips** returns to the same search, filter and page. Escape closes the expanded view first, then returns to the grid.
 
 Choose **Edit in Funkbild** to change the trim in your browser. The editor uses your browser account, so you may need to sign in there. Sync never asks for edit permissions.
 
@@ -72,9 +70,9 @@ In **Folders → Manage downloads**, choose a destination. To save files only wh
 
 For automatic downloads, select **Keep originals**. Review the number of originals and their total size, then click **Keep originals** to confirm. Back and Cancel discard unsaved changes. If sync is paused, turn on **Automatic sync** in the account menu.
 
-Sync downloads all ready MP4 originals this computer has never synced, including private drafts, then picks up new ones. Previously removed originals stay missing until you restore them. If you used two-way sync before upgrading, Sync keeps your existing download folder and automatic downloads.
+Sync downloads all ready MP4 originals this computer has never synced, including private drafts, then picks up new ones. Previously removed originals stay missing until you restore them.
 
-To stop, select **Only clips I choose** and click **Stop automatic downloads**. Your saved files stay in place and Library stays connected. Signing out disconnects Library on this device.
+To stop, select **Only clips I choose** and click **Stop automatic downloads**. Your saved files stay in place and you can still browse all your clips.
 
 ## Browse recordings
 
@@ -107,7 +105,7 @@ Sync follows the desktop theme by default. Open the account menu and pick System
 
 ### Sync asks me to sign in again
 
-If Funkbild stops accepting a saved session, Sync pauses transfers. Click **Sign in with Library** in the bottom bar or tray. Use the same account and turn **Automatic sync** back on after approval. Temporary network errors retry on their own.
+If Funkbild stops accepting a saved session, Sync pauses transfers. Click **Sign in** in the bottom bar or tray. Use the same account and turn **Automatic sync** back on after approval. Temporary network errors retry on their own.
 
 ### A transfer stopped
 
@@ -115,7 +113,7 @@ The tray shows the transfer phase and byte count; open the full window for a tim
 
 Uploads run one at a time. On retry, Sync asks Funkbild which parts arrived and sends only the missing ones. A SHA-256 hash lets Funkbild recognize the same recording on your account even after a rename, though a clip uploaded without that key can still produce a duplicate.
 
-Downloads alternate with uploads. A connected Library checks for changes on startup and about every 30 seconds, even while transfers are paused. Sync refreshes the full list every 30 minutes. An interrupted download resumes if the server confirms the same strong ETag. Sync checks the file type and size before moving the temporary file into place.
+Downloads alternate with uploads. Sync checks for changes on startup and about every 30 seconds, even while transfers are paused. Sync refreshes the full list every 30 minutes. An interrupted download resumes if the server confirms the same strong ETag. Sync checks the file type and size before moving the temporary file into place.
 
 ### A recording won't fit
 

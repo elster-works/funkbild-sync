@@ -2,7 +2,7 @@
 use super::Palette;
 use super::icons::{EXPAND, PAUSE, PLAY, SHRINK, SOUND, SOUND_OFF};
 use super::primitives::{ButtonStyle, flex, txt};
-use crate::{State, downloads::Row};
+use crate::{State, browser::PlayerMenu, downloads::Row};
 use rune::{Color, Drag, El, Phase, Player, PlayerState, SurfaceFit, col, el, icon, row};
 
 fn toggle(player: &Player) {
@@ -45,6 +45,9 @@ impl State {
 
     pub fn player_key(&mut self, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
         if self.account_open || self.browser.saving.is_some() {
+            return false;
+        }
+        if self.browser.player_menu.is_some() {
             return false;
         }
         if event.key == rune::Key::Escape {
@@ -128,7 +131,7 @@ impl Palette {
                 .video(player, SurfaceFit::Fit)
                 .on_press(move |_: &mut State| toggle(&playhead)),
         )
-        .child(self.transport(player, expanded))
+        .child(self.transport(player, expanded, None))
         .pb(12.)
     }
 
@@ -219,10 +222,17 @@ impl Palette {
             );
         }
         let mut view = col().w_full().gap(4.).child(
-            frame
-                .w_full()
-                .aspect_ratio(16. / 9.)
-                .max_h((height - if playback.is_some() { 36. } else { 0. }).max(88.)),
+            frame.w_full().aspect_ratio(16. / 9.).max_h(
+                (height
+                    - if playback.is_none() {
+                        0.
+                    } else if self.viewport.0 < 540. {
+                        68.
+                    } else {
+                        36.
+                    })
+                .max(88.),
+            ),
         );
         if failed {
             view = view.child(
@@ -233,18 +243,141 @@ impl Palette {
                     .child(
                         self.button("retry-play", "Retry", ButtonStyle::Quiet, move |s, _| {
                             if let Some(p) = &s.browser.playback {
-                                s.play_clip(id, p.version.clone());
+                                s.play_quality(id, p.version.clone(), None);
                             }
                         }),
                     ),
             );
         } else if let Some(player) = player {
-            view = view.child(self.transport(player, s.browser.expanded));
+            let quality = (!clip.renditions.is_empty()).then(|| {
+                playback
+                    .and_then(|p| p.rendition.as_ref())
+                    .map_or("Source", |r| r.name.as_str())
+            });
+            view = view.child(self.transport(player, s.browser.expanded, quality));
         }
         view
     }
 
-    fn transport(&self, player: &Player, expanded: bool) -> El {
+    pub(super) fn player_menu(&self, s: &State) -> Option<El> {
+        let player = s.current_player()?;
+        let menu = s.browser.player_menu?;
+        let (key, title) = match menu {
+            PlayerMenu::Speed => ("speed", "Playback speed"),
+            PlayerMenu::Quality => ("quality", "Video quality"),
+        };
+        let mut choices = Vec::new();
+        match menu {
+            PlayerMenu::Speed => {
+                for rate in [0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.] {
+                    let label = format!("{rate}×");
+                    let selected = player.rate() == rate;
+                    choices.push(
+                        self.action(format!("speed-{rate}"), &label, move |s, _| {
+                            if let Some(player) = s.current_player() {
+                                player.set_rate(rate);
+                            }
+                            s.browser.player_menu = None;
+                        })
+                        .a11y_selected(selected)
+                        .child(txt(
+                            label,
+                            13.,
+                            if selected { 700. } else { 500. },
+                            if selected { self.fg } else { self.muted },
+                        )),
+                    );
+                }
+            }
+            PlayerMenu::Quality => {
+                let current = s.browser.playback.as_ref()?;
+                let row = s.browser.visible().find(|r| r.source.id == current.id)?;
+                for (i, tier) in std::iter::once(None)
+                    .chain(row.source.clip.renditions.iter().map(Some))
+                    .enumerate()
+                {
+                    let label = tier.map_or("Source", |r| r.name.as_str());
+                    let selected = current.rendition.as_ref() == tier;
+                    let tier = tier.cloned();
+                    choices.push(
+                        self.action(format!("quality-{i}"), label, move |s, _| {
+                            s.browser.player_menu = None;
+                            if let Some(p) = &s.browser.playback
+                                && p.rendition != tier
+                            {
+                                s.play_quality(p.id, p.version.clone(), tier.clone());
+                            }
+                        })
+                        .a11y_selected(selected)
+                        .child(
+                            txt(
+                                label,
+                                13.,
+                                if selected { 700. } else { 500. },
+                                if selected { self.fg } else { self.muted },
+                            )
+                            .truncate(),
+                        ),
+                    );
+                }
+            }
+        }
+        let height = (choices.len() as f32 * 32.).min(224.);
+        Some(
+            self.dialog("playback-menu", title)
+                .anchored_fit(key, rune::Side::Top, rune::Align::End, 6.)
+                .modal(true, |s: &mut State| s.browser.player_menu = None)
+                .w(164.)
+                .h(height + 38.)
+                .padding(6.)
+                .child(self.label(title).px(8.).h(26.))
+                .child(super::primitives::scroll_list("playback-options").children(choices)),
+        )
+    }
+
+    fn volume(&self, player: &Player) -> El {
+        let level = if player.muted() { 0. } else { player.volume() };
+        let adjust = |s: &mut State, value: f32| {
+            if let Some(player) = s.current_player() {
+                player.set_volume(value.clamp(0., 1.));
+                player.set_muted(value <= 0.);
+            }
+        };
+        el().key("volume")
+            .label("Volume")
+            .role("slider")
+            .focusable(true)
+            .range_value(level.into(), 0., 1.)
+            .range_step(0.05)
+            .a11y_value(format!("{:.0}%", level * 100.))
+            .on_step(move |s, steps, _| adjust(s, level + steps as f32 * 0.05))
+            .on_set_value(move |s, value, _| adjust(s, value as f32))
+            .on_drag(move |s, d: &mut Drag, _| {
+                if d.phase == Phase::Down {
+                    d.data = level;
+                }
+                adjust(
+                    s,
+                    if d.cancelled() {
+                        d.data
+                    } else {
+                        d.x / d.w.max(1.)
+                    },
+                );
+            })
+            .w(64.)
+            .h(32.)
+            .center_y()
+            .child(
+                el().w_full()
+                    .h(4.)
+                    .radius(2.)
+                    .fill(self.strong)
+                    .child(el().w_frac(level).h(4.).radius(2.).fill(self.fg)),
+            )
+    }
+
+    fn transport(&self, player: &Player, expanded: bool, quality: Option<&str>) -> El {
         let (play, glyph) = if player.is_playing() {
             ("Pause", &PAUSE)
         } else {
@@ -313,18 +446,53 @@ impl Palette {
             );
         let playhead = player.clone();
         let audio = player.clone();
-        row()
+        let timeline = row()
             .gap(6.)
             .center_y()
             .child(self.icon_button("play-pause", play, glyph, move |_, _| toggle(&playhead)))
             .child(self.hint(clock(at)))
             .child(bar)
-            .child(self.hint(clock(length)))
+            .child(self.hint(clock(length)));
+        let narrow = self.viewport.0 < 540.;
+        let controls = row()
+            .gap(4.)
+            .center_y()
             .child(self.icon_button("mute", sound, speaker, move |_, _| {
+                if audio.muted() && audio.volume() == 0. {
+                    audio.set_volume(1.);
+                }
                 audio.set_muted(!audio.muted())
+            }))
+            .child(self.volume(player))
+            .children(narrow.then(flex))
+            .child(
+                self.action("speed", "Playback speed", |s, _| {
+                    s.browser.player_menu = Some(PlayerMenu::Speed)
+                })
+                .help("Playback speed")
+                .px(6.)
+                .child(self.label(format!("{}×", player.rate()))),
+            )
+            .children(quality.map(|name| {
+                self.action("quality", "Video quality", |s, _| {
+                    s.browser.player_menu = Some(PlayerMenu::Quality)
+                })
+                .help("Video quality")
+                .px(6.)
+                .max_w(104.)
+                .child(self.label(name).truncate())
             }))
             .child(self.icon_button("expand-video", size, resize, move |s, _| {
                 s.browser.expanded = !expanded
-            }))
+            }));
+        if narrow {
+            col().w_full().child(timeline).child(controls)
+        } else {
+            row()
+                .w_full()
+                .gap(6.)
+                .child(timeline.grow(1.).min_w(0.))
+                .child(controls)
+        }
     }
 }

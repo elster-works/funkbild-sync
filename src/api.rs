@@ -2,7 +2,7 @@
 mod device;
 mod download;
 mod playback;
-pub use device::{Access, Account, SignIn};
+pub use device::{Account, SignIn};
 pub use download::{LibraryClip, Media};
 
 use crate::library::{Game, Record, Stamp, stamp};
@@ -36,7 +36,6 @@ pub struct Api {
     client: Client,
     pub origin: String,
     token: String,
-    pub(crate) access: Access,
 }
 fn client() -> Result<Client> {
     Ok(Client::builder()
@@ -237,7 +236,13 @@ impl Api {
                         .get(reqwest::header::CONTENT_TYPE)
                         .and_then(|v| v.to_str().ok())
                         .and_then(|v| v.split(';').next()),
-                    Some("image/webp" | "image/png" | "image/jpeg")
+                    Some(
+                        "image/webp"
+                            | "image/png"
+                            | "image/jpeg"
+                            | "image/x-icon"
+                            | "image/vnd.microsoft.icon"
+                    )
                 ),
             "Unexpected game icon type"
         );
@@ -608,7 +613,6 @@ pub mod tests {
         let fixture = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let api = Api {
             client: client().unwrap(),
-            access: Access::Upload,
             origin: format!("http://{}", fixture.server_addr()),
             token: "scoped-token".into(),
         };
@@ -648,6 +652,36 @@ pub mod tests {
         ] {
             assert!(api.game_icon(invalid).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn game_icons_accept_and_decode_ico_artwork() -> Result<()> {
+        let (api, fixture) = test_api();
+        let server = std::thread::spawn(move || {
+            for mime in ["image/x-icon", "image/vnd.microsoft.icon"] {
+                let req = request(&fixture);
+                assert!(!req.headers().iter().any(|h| h.field.equiv("Authorization")));
+                req.respond(
+                    tiny_http::Response::from_data(include_bytes!("../assets/icon.ico").as_slice())
+                        .with_header(tiny_http::Header::from_bytes("Content-Type", mime).unwrap()),
+                )
+                .unwrap();
+            }
+        });
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        for _ in 0..2 {
+            let bytes = api.game_icon("/api/v1/assets/games/arena.ico")?;
+            let image = cache.load_resized_with_limits(
+                bytes,
+                [36., 36.],
+                2.,
+                rune::SurfaceFit::Fit,
+                rune::ImageLimits::default().with_max_source_side(2048),
+            );
+            image.wait().expect("decode game icon");
+        }
+        server.join().unwrap();
         Ok(())
     }
 
@@ -750,7 +784,6 @@ pub mod tests {
         );
         let api = Api {
             client: client()?,
-            access: Access::Upload,
             origin,
             token: std::env::var("SYNC_TEST_TOKEN")?,
         };
@@ -871,7 +904,6 @@ pub mod tests {
         // A second device should pull the full private original once. The
         // initial uploader must not download another copy of its own work.
         let reader = Api {
-            access: Access::Library,
             token: std::env::var("SYNC_TEST_LIBRARY")?,
             ..api.clone()
         };
@@ -917,7 +949,7 @@ pub mod tests {
         );
         let version = listed.clip.cut_version().context("Missing cut")?.to_owned();
         let active = Arc::new(());
-        let stream = reader.playback(listed.id, version.clone(), Arc::downgrade(&active))?;
+        let stream = reader.playback(listed.id, version.clone(), None, Arc::downgrade(&active))?;
         let expected = std::fs::read(std::env::var("SYNC_TEST_CUT")?)?;
         assert_eq!(stream.len(), expected.len() as u64);
         let mut played = vec![0; expected.len()];
@@ -1124,7 +1156,6 @@ pub mod tests {
         let api = Api {
             client: client()?,
             origin: format!("http://{}", listener.local_addr()?),
-            access: Access::Upload,
             token: "scoped-token".into(),
         };
         let server = std::thread::spawn(move || {
@@ -1295,10 +1326,10 @@ pub mod tests {
     #[test]
     #[ignore = "run with tests/server.sh and a temporary browser session"]
     fn device_fixture() -> Result<()> {
-        approve_device(Access::Library)?;
+        approve_device(device::PERMISSIONS)?;
         // The Funkbild consent form allows deselecting a requested permission.
         // Never install a partial grant or leave it active on the server.
-        let err = approve_device(Access::Upload).unwrap_err();
+        let err = approve_device(&["clips:upload_draft"]).unwrap_err();
         ensure!(
             err.to_string().contains("read access"),
             "Unexpected partial consent result: {err}"
@@ -1306,7 +1337,7 @@ pub mod tests {
         Ok(())
     }
 
-    fn approve_device(granted: Access) -> Result<()> {
+    fn approve_device(granted: &[&str]) -> Result<()> {
         let origin = origin(&std::env::var("SYNC_TEST_URL")?)?;
         ensure!(
             origin.starts_with("http://127.0.0.1:"),
@@ -1332,7 +1363,7 @@ pub mod tests {
                 assert!(params.contains(&("device_name".into(), "Funkbild Sync".into())));
                 params.push(("userId".into(), account.clone()));
                 params.push(("decision".into(), "approve".into()));
-                for permission in granted.permissions() {
+                for permission in granted {
                     params.push(("permission".into(), (*permission).into()));
                 }
                 let response = browser

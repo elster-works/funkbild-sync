@@ -11,7 +11,7 @@ Developer and agent guide for `funkbild-sync`, a Rust 2024 desktop app built wit
 ## Non-Negotiable Invariants
 
 - `#![forbid(unsafe_code)]` is enforced at crate root ([src/main.rs](src/main.rs)).
-- **Scoped device access.** **Sign in with Library** requests exactly `clips:upload_draft` and `clips:read`. Require both at exchange and on device token inspection. Restore legacy upload-only credentials only with exactly `clips:upload_draft` until the user approves Library access. Connecting Library never enables automatic downloads. Never request publishing or deletion permissions.
+- **Scoped device access.** **Sign in** requests exactly `clips:upload_draft` and `clips:read`. Require both at exchange and on device token inspection. Signing in never enables automatic downloads. Never request publishing or deletion permissions.
 - **Non-destructive files.** Never delete, rename, or modify user recordings. Keep deletions independent in both directions. Restore and Re-upload are explicit actions. Downloads must stay outside recording roots and never overwrite an existing file.
 - **Manual re-upload safety:** While a manual re-upload is in flight, keep the existing deletion marker in `library.json` until completion so a failed manual attempt never becomes an automatic upload ([src/worker.rs](src/worker.rs)).
 - **Existing recordings are opt-in.** Turning a folder on records what's already there as `skipped`, so only new recordings upload on their own. Never clear a skip or add to `requested` without an explicit action ([src/library.rs](src/library.rs)).
@@ -53,7 +53,7 @@ Build conventions:
 | [src/ui/primitives.rs](src/ui/primitives.rs) | Shared controls and layout helpers. [theme.rs](src/ui/theme.rs) holds the light and dark palettes from Funkbild's `web/src/styles/globals.css` and [icons.rs](src/ui/icons.rs) contains SVG glyphs. |
 | [src/ui/activity.rs](src/ui/activity.rs) | Activity page with tabs, search and row actions, and the failure count in the tray. |
 | [src/ui/clips.rs](src/ui/clips.rs) | Shared clip titles, links, status, thumbnails, and re-upload controls. |
-| [src/ui/downloads.rs](src/ui/downloads.rs) | Library consent, destination picker and optional archive settings. |
+| [src/ui/downloads.rs](src/ui/downloads.rs) | Destination picker and optional archive settings. |
 | [src/browser.rs](src/browser.rs) and [src/ui/browser.rs](src/ui/browser.rs) | Searchable owner catalogue, paginated clip grid, session-scoped poster and game icon loading, playback and editor links, cut exports and original downloads. |
 | [src/api/playback.rs](src/api/playback.rs) and [src/ui/player.rs](src/ui/player.rs) | Rune playback of local files and authenticated, version-checked byte ranges of the current cut. |
 | [src/scenes.rs](src/scenes.rs) and [src/ui_tests.rs](src/ui_tests.rs) | Debug scene fixtures and headless `rune::Runtime` interaction tests. |
@@ -78,7 +78,7 @@ Build conventions:
   - `<data_local_dir>/library.json` — roots, paused roots, per-folder rules/game links, optional Library mode, download folder, separate saved cuts, completed pairs and upload checkpoints (`uploads`), previously seen IDs displaced by path reuse (`retired`), recordings kept off Funkbild (`skipped`), explicit uploads still to do (`requested`), cached clip metadata. A missing pair stays in history to prevent automatic recreation.
   - `<data_local_dir>/lock` — exclusive worker lock.
   - `<config_dir>/appearance` — `system`, `light`, or `dark`.
-- **Credentials.** The `Funkbild Sync` keyring service uses `{origin}/{account}` for upload-only and `{origin}/{account}/two-way` for Library access to preserve existing credentials. Scope changes require the same account. Keep the old credential until the new approval and mode are saved, then revoke the old session.
+- **Credentials.** The `Funkbild Sync` keyring service uses `{origin}/{account}/two-way` for every session.
 
 ### Rune & UI Details
 
@@ -147,7 +147,7 @@ Available `--scene` names:
 - Main views: `folders`, `folder-children`, `files`, `recent`, `no-clips`, `single`, `no-folders`, `light-no-folders`, `removing`, `paused`, `sync-off`, `upload-all`
 - Activity: `activity`, `light-activity`, `activity-failed`, `activity-search`, `no-activity`, `failed`, `failed-tray`
 - Error states include `error`, `error-tray`, and `sign-in-error`.
-- Library and download scenes include `connect-library`, `empty-library`, `library`, `light-library`, `library-detail`, `library-playing`, `save-clip`, `library-error`, `archive`, `light-archive`, `download-setup`, `download-settings`, `reconnect-library`, `downloads`, `light-downloads`, `restore`, `downloading`, `downloading-tray`
+- Library and download scenes include `empty-library`, `library`, `light-library`, `library-detail`, `library-playing`, `save-clip`, `library-error`, `archive`, `light-archive`, `download-setup`, `download-settings`, `reconnect-library`, `downloads`, `light-downloads`, `restore`, `downloading`, `downloading-tray`
 - Transfers & search: `upload`, `upload-tray`, `upload-history`, `finished-tray`, `game-search`
 - Tray & account: `tray`, `recent-tray`, `no-clips-tray`, `connect`, `reconnect`, `reconnect-tray`, `waiting`, `waiting-tray`, `connected`, `library-account`, `quota`, `unlimited`
 - Light theme: `light`, `light-recent`, `light-tray`, `light-connect`, `light-account`

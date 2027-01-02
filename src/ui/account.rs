@@ -5,7 +5,7 @@ use super::{HEADER, Palette};
 use crate::{Command, State, recent::Storage, transfer::storage_size};
 use rune::{ColorScheme, El, TextEdit, Tx, col, el, icon, row};
 
-pub(super) const SIGN_IN: &str = "Sign in with Library";
+pub(super) const SIGN_IN: &str = "Sign in";
 
 pub(super) fn hostname(origin: &str) -> &str {
     origin

@@ -3,7 +3,7 @@ use crate::transfer::{self, Event, Progress};
 use crate::{
     State,
     activity::{self, Uploads},
-    api::{Access, Api, Media, RateLimited, SessionExpired},
+    api::{Api, Media, RateLimited, SessionExpired},
     downloads::{self, Incoming},
     library::*,
 };
@@ -22,7 +22,6 @@ use std::{
 
 pub enum Command {
     Connect(String),
-    ConnectLibrary,
     Downloads(PathBuf, bool),
     Disconnect,
     Root(PathBuf),
@@ -169,7 +168,7 @@ fn run(
     let path = dir.join("library.json");
     let mut lib = Library::load(&path)?;
     let mut error = String::new();
-    let mut restore_pending = lib.signed_in && api.is_none();
+    let mut restore_pending = lib.has_session() && api.is_none();
     let mut scan = Scan::default();
     let mut deadline = Instant::now();
     let mut retry_restore = deadline;
@@ -246,7 +245,6 @@ fn run(
                     cmd,
                     Command::Connect(..)
                         | Command::Downloads(..)
-                        | Command::ConnectLibrary
                         | Command::Running(true)
                         | Command::Stop(_)
                 ) {
@@ -258,7 +256,6 @@ fn run(
                         | Command::Remove(_)
                         | Command::Root(_)
                         | Command::Downloads(..)
-                        | Command::ConnectLibrary
                 );
                 let result = (|| -> Result<()> {
                     match cmd {
@@ -299,45 +296,10 @@ fn run(
                             crate::games::start(a.clone(), app.clone());
                             api = Some(a);
                         }
-                        Command::ConnectLibrary => {
-                            ensure!(api.is_some(), "Sign in to Funkbild first");
-                            if lib.library.is_some() {
-                                return Ok(());
-                            }
-                            let (next, user) = Api::login(
-                                &lib.instance,
-                                Some(&lib.account),
-                                interrupted,
-                                |phase| app.update(move |s, _| s.sign_in = Some(phase)),
-                            )?;
-                            // Commit the new scope before retiring the working session.
-                            let mut updated = lib.clone();
-                            updated.connect_library();
-                            if let Err(e) = updated.save(&path) {
-                                let _ = next.disconnect(&lib.account);
-                                return Err(e);
-                            }
-                            scan.forget_downloads(&lib);
-                            lib = updated;
-                            let previous = api.replace(next.clone());
-                            snapshots = None;
-                            incoming = Incoming::default();
-                            app.update(move |s, _| {
-                                s.monitor = None;
-                                s.clear_browser();
-                                s.user = user;
-                            });
-                            crate::games::start(next, app.clone());
-                            if let Some(old) = previous
-                                && old.disconnect(&lib.account).is_err()
-                            {
-                                error = "Access changed. Check the old device session in Funkbild’s security settings.".into();
-                            }
-                        }
                         Command::Downloads(selected, archive) => {
                             ensure!(
                                 api.is_some() && lib.library.is_some(),
-                                "Connect your library first"
+                                "Sign in to Funkbild first"
                             );
                             // A missing drive must never prevent stopping the archive.
                             let folder = if !archive && lib.downloads.as_ref() == Some(&selected) {
@@ -443,11 +405,7 @@ fn run(
             {
                 if restore_pending && Instant::now() >= retry_restore {
                     restore_pending = false;
-                    match Api::restore(
-                        &lib.instance,
-                        &lib.account,
-                        Access::for_library(lib.library.is_some()),
-                    ) {
+                    match Api::restore(&lib.instance, &lib.account) {
                         Ok((a, user)) => {
                             app.update(move |s, _| s.user = user);
                             crate::games::start(a.clone(), app.clone());
@@ -689,7 +647,7 @@ fn run(
                 ensure!(!interrupted(), "Sync interrupted");
                 let api = api.as_ref().context("Sign in to Funkbild first")?;
                 ensure!(!incoming.limited(), "Funkbild downloads will retry shortly");
-                ensure!(lib.library.is_some(), "Connect your library first");
+                ensure!(lib.library.is_some(), "Sign in to Funkbild first");
                 let source = if manual {
                     ensure!(
                         media != Media::Original
@@ -812,7 +770,7 @@ fn run(
             running: lib.running,
             instance: lib.instance.clone(),
             account: lib.account.clone(),
-            signed_in: lib.signed_in,
+            signed_in: lib.has_session(),
             downloads: lib.downloads.clone(),
             library: lib.library,
             ..Library::default()
@@ -934,8 +892,7 @@ mod tests {
         let dir = tmp.path();
         let dest = dir.canonicalize()?.join("Saved");
         std::fs::create_dir(&dest)?;
-        let (mut api, server) = crate::api::tests::test_api();
-        api.access = Access::Library;
+        let (api, server) = crate::api::tests::test_api();
         let id = uuid::Uuid::new_v4().to_string();
         let clip = serde_json::json!({
             "id": id, "authorId": "owner", "status": "ready", "privacy": "private",
@@ -1000,8 +957,7 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path();
         let dest = dir.join("Offline");
-        let (mut api, _server) = crate::api::tests::test_api();
-        api.access = Access::Library;
+        let (api, _server) = crate::api::tests::test_api();
         Library {
             library: Some(LibraryMode::KeepOriginals),
             downloads: Some(dest.clone()),

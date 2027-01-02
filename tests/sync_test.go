@@ -37,7 +37,7 @@ func TestRuneSync(t *testing.T) {
 	f.setQuota(user.ID, file.Size())
 	token := auth.RandomToken(32)
 	f.Exec(`insert into auth_session (token_hash, user_id, expires_at, client_kind, permissions, device_name)
-        values ($1, $2, now() + interval '1 day', 'device', ARRAY['clips:upload_draft'], 'Funkbild Sync')`,
+        values ($1, $2, now() + interval '1 day', 'device', ARRAY['clips:read','clips:upload_draft'], 'Funkbild Sync')`,
 		auth.HashToken(token), user.ID)
 	libraryToken := auth.RandomToken(32)
 	f.Exec(`insert into auth_session (token_hash, user_id, expires_at, client_kind, permissions, device_name)

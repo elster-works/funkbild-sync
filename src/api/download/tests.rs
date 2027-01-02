@@ -32,12 +32,6 @@ fn source() -> LibraryClip {
         .unwrap()
 }
 
-fn fixture() -> (Api, tiny_http::Server) {
-    let (mut api, server) = test_api();
-    api.access = Access::Library;
-    (api, server)
-}
-
 fn send_page(server: &tiny_http::Server, cursor: Option<&str>, since: Option<&str>, data: Value) {
     let r = request(server);
     let url = reqwest::Url::parse(&format!("http://localhost{}", r.url())).unwrap();
@@ -59,19 +53,8 @@ fn mp4(body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
 }
 
 #[test]
-fn upload_only_cannot_list_or_download_and_restores_require_the_owner() -> Result<()> {
+fn restores_require_the_owner() -> Result<()> {
     let (api, server) = test_api();
-    assert!(api.library_page(OWNER, None, None).is_err());
-    assert!(api.original(OWNER, ID).is_err());
-    assert!(
-        api.download(&source(), &Media::Original, &mut Vec::new(), |_, _, _| Ok(
-            ()
-        ))
-        .is_err()
-    );
-    assert!(api.poster(Uuid::parse_str(ID)?, "cover").is_err());
-    assert!(server.try_recv()?.is_none());
-    let (api, server) = fixture();
     let thread = std::thread::spawn(move || {
         for (key, value) in [
             ("authorId", json!(ID)),
@@ -98,7 +81,7 @@ fn upload_only_cannot_list_or_download_and_restores_require_the_owner() -> Resul
 
 #[test]
 fn catalogue_uses_all_pages_and_does_not_advance_after_bad_pages() -> Result<()> {
-    let (api, server) = fixture();
+    let (api, server) = test_api();
     let other = Uuid::new_v4().to_string();
     let thread = std::thread::spawn(move || {
         send_page(
@@ -166,7 +149,7 @@ fn owner_listing_recovers_legacy_dates_and_picks_up_later_publication() -> Resul
     use crate::library::{Record, Stamp};
     use std::time::SystemTime;
     use time::macros::datetime;
-    let (api, server) = fixture();
+    let (api, server) = test_api();
     let thread = std::thread::spawn(move || {
         send_page(
             &server,
@@ -214,7 +197,7 @@ fn owner_listing_recovers_legacy_dates_and_picks_up_later_publication() -> Resul
 
 #[test]
 fn library_is_complete_without_a_destination_and_never_queues_on_demand() -> Result<()> {
-    let (api, server) = fixture();
+    let (api, server) = test_api();
     let thread = std::thread::spawn(move || {
         let mut processing = item(&Uuid::new_v4().to_string(), LATER);
         processing["status"] = json!("processing");
@@ -264,7 +247,7 @@ fn library_is_complete_without_a_destination_and_never_queues_on_demand() -> Res
 
 #[test]
 fn posters_are_authenticated_and_reject_unexpected_content() -> Result<()> {
-    let (api, server) = fixture();
+    let (api, server) = test_api();
     let thread = std::thread::spawn(move || {
         for mime in ["image/jpeg", "text/html"] {
             let req = request(&server);
@@ -291,7 +274,7 @@ fn posters_are_authenticated_and_reject_unexpected_content() -> Result<()> {
 
 #[test]
 fn cuts_use_the_reviewed_playback_version_and_never_pair_the_original() -> Result<()> {
-    let (api, server) = fixture();
+    let (api, server) = test_api();
     let thread = std::thread::spawn(move || {
         for version in ["cut1", "cut1", "changed"] {
             let req = request(&server);
@@ -336,7 +319,7 @@ fn cuts_use_the_reviewed_playback_version_and_never_pair_the_original() -> Resul
 
 #[test]
 fn paused_sync_lists_for_restore_only_and_respects_retries_when_resumed() -> Result<()> {
-    let (api, server) = fixture();
+    let (api, server) = test_api();
     let thread = std::thread::spawn(move || {
         let mut no_size = item(&Uuid::new_v4().to_string(), LATER);
         no_size["sourceSizeBytes"] = Value::Null;
@@ -396,7 +379,7 @@ fn missing(list: &Catalogue, lib: &Library, scan: &Scan) -> Vec<downloads::Row> 
 #[test]
 fn changed_local_files_survive_restore_and_removed_copies_stay_removed_after_restart() -> Result<()>
 {
-    let (api, server) = fixture();
+    let (api, server) = test_api();
     let thread = std::thread::spawn(move || {
         send_page(
             &server,
@@ -475,7 +458,7 @@ fn changed_local_files_survive_restore_and_removed_copies_stay_removed_after_res
 
 #[test]
 fn missing_media_keeps_the_clip_until_funkbild_confirms_it_is_gone() -> Result<()> {
-    let (api, server) = fixture();
+    let (api, server) = test_api();
     let thread = std::thread::spawn(move || {
         let mut clip = item(ID, FIRST);
         clip["trimStartMs"] = json!(0);
@@ -525,7 +508,7 @@ fn missing_media_keeps_the_clip_until_funkbild_confirms_it_is_gone() -> Result<(
 
 #[test]
 fn failed_cancelled_or_redirected_transfers_leave_no_partial_files() -> Result<()> {
-    let (api, server) = fixture();
+    let (api, server) = test_api();
     let thread = std::thread::spawn(move || {
         request(&server).respond(mp4(b"short")).unwrap();
         request(&server)
@@ -584,7 +567,6 @@ fn interrupted_bytes_are_resumed_only_against_the_same_original() -> Result<()> 
             client: crate::api::client()?,
             origin: format!("http://{}", listener.local_addr()?),
             token: "scoped-token".into(),
-            access: Access::Library,
         };
         let thread = std::thread::spawn(move || -> Result<()> {
             let tag = "\"orig-0123456789abcdef\"";

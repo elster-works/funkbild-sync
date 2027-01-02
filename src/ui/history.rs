@@ -80,16 +80,12 @@ impl Palette {
         self.introduction(&CLIPS, title, detail, None)
     }
 
-    pub(super) fn recent_grid(&self, s: &State, intro: Option<El>) -> El {
+    pub(super) fn recent_grid(&self, s: &State) -> El {
         let entries = s.entries(false);
         if entries.is_empty() {
             return self.empty_history(s);
         }
-        let mut list = scroll_list("history");
-        if let Some(intro) = intro {
-            list = list.gap(14.).child(intro).child(self.line());
-        }
-        list.child(
+        scroll_list("history").child(
             el().auto_fit_columns(CARD)
                 .gaps(24., 16.)
                 .pb(24.)

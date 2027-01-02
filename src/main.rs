@@ -149,10 +149,6 @@ impl State {
                     self.folders.retain(|dir, _| !dir.starts_with(&p));
                 }
                 Command::Running(on) => self.lib.running = on,
-                Command::ConnectLibrary => {
-                    self.lib.connect_library();
-                    self.sign_in = None;
-                }
                 Command::Downloads(folder, archive) => {
                     self.lib.downloads = Some(folder);
                     self.lib.library = Some(if archive {
@@ -342,12 +338,16 @@ fn main() {
         on_key: Some(State::player_key),
         poll: Some(|s, _, tx| {
             let changed = s.poll_player(tx);
+            let artwork_ready = s.browser.poll_artwork();
+            let avatar_ready = s.monitor.as_mut().is_some_and(recent::Monitor::poll_avatar);
             s.follow_search()
                 || s.follow_library_search()
                 || s.connected
                     && s.picker.is_some()
                     && s.games.sender.is_some()
                     && s.games.search(&s.query.text, false)
+                || artwork_ready
+                || avatar_ready
                 || changed
         }),
         // Fontsource's variable face has "ExtraLight" in its internal family name.

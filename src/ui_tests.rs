@@ -243,7 +243,7 @@ fn reconnect_uses_the_displayed_server_from_the_window_and_tray() {
         assert!(rt.find("error").is_none());
         assert!(rt.find("clip-0").is_none());
         assert!(rt.find("control").is_none());
-        assert!(labels(&rt).iter().any(|t| t == "Sign in with Library"));
+        assert!(labels(&rt).iter().any(|t| t == "Sign in"));
         tap(&mut rt, "reconnect");
         assert!(rt.state.account_open && !rt.state.compact);
         assert_eq!(rt.state.url.text, rt.state.lib.instance);
@@ -312,11 +312,7 @@ fn clicks_around_the_text_focus_the_whole_field() {
 fn first_run_asks_for_a_server_before_showing_anything_else() {
     let mut rt = Runtime::new(State::default(), ui::view, (760., 500.), Env::default());
     rt.frame(0.);
-    assert!(
-        labels(&rt)
-            .iter()
-            .any(|label| label == "Sign in with Library")
-    );
+    assert!(labels(&rt).iter().any(|label| label == "Sign in"));
     for key in [
         "folders",
         "library",
@@ -585,11 +581,11 @@ fn library_access_does_not_require_a_folder_or_start_downloads() {
     sample(&mut state);
     state.lib.remove(&state.lib.roots.first().unwrap().clone());
     state.recent.clear();
+    state.lib.connect_library();
     let mut rt = Runtime::new(state, ui::view, FULL, Env::default());
     tap(&mut rt, "browse-library");
-    assert!(rt.state.lib.library.is_none());
+    assert!(rt.find("login").is_none());
     assert!(rt.find("choose-downloads").is_none());
-    tap(&mut rt, "connect-library");
     assert_eq!(rt.state.lib.library, Some(LibraryMode::OnDemand));
     assert!(rt.state.lib.downloads.is_none() && !rt.state.lib.running);
     rt.update(|s, _| s.browser.rows = Some(vec![]));
@@ -831,7 +827,7 @@ fn tray_approval_can_be_cancelled_without_toggling_sync() {
         assert_eq!(rt.state.connected, connected);
         assert!(rt.find("control").is_some());
         if !connected {
-            assert!(labels(&rt).iter().any(|t| t == "Sign in with Library"));
+            assert!(labels(&rt).iter().any(|t| t == "Sign in"));
         }
     }
 }
@@ -1260,28 +1256,14 @@ fn empty_clip_views_show_the_icon_above_the_title() {
 }
 
 #[test]
-fn library_consent_stacks_the_action_below_readable_text() {
+fn library_opens_without_another_sign_in() {
     for size in [MIN, (620., 440.), (760., 500.), FULL, (1440., 820.)] {
         let mut state = State::default();
-        sample(&mut state);
-        state.recent.clear();
-        state.page = Page::Library;
+        scenes::sample_library(&mut state);
         let mut rt = Runtime::new(state, ui::view, size, Env::default());
         rt.frame(0.);
-        let [_, title, _, title_h] = bounds(&rt, "intro-title");
-        let [x, y, w, h] = bounds(&rt, "intro-detail");
-        let [_, button, _, button_h] = bounds(&rt, "connect-library");
-        assert!(labels(&rt).iter().any(|t| t == "Sign in with Library"));
-        let [_, top, _, height] = bounds(&rt, "content");
-        assert!(
-            w >= 280. && (x + w / 2. - size.0 / 2.).abs() <= 1.,
-            "{size:?} {x} {w}"
-        );
-        assert!(title >= ui::HEADER && title + title_h <= y, "{size:?}");
-        assert!(
-            y + h < button && button + button_h <= top + height,
-            "{size:?}"
-        );
+        assert!(rt.find("library-clip-0").is_some());
+        assert!(!labels(&rt).iter().any(|t| t == "Sign in"));
     }
 }
 
@@ -1646,6 +1628,38 @@ fn breadcrumbs_stay_inside_the_recording_root_and_preserve_upload_rules() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn library_uses_server_placeholders_and_game_logos_until_images_decode() {
+    let mut s = State::default();
+    scenes::sample_library(&mut s);
+    let hash = "LEHV6nWB2yk8pyo0adR*.7kCMdnj";
+    let clip = &mut std::sync::Arc::make_mut(&mut s.browser.rows.as_mut().unwrap()[0].source).clip;
+    clip.thumb_blur_hash = Some(hash.into());
+    clip.game_ref = Some(
+        serde_json::from_value(serde_json::json!({
+            "name":"Arena","slug":"arena","iconUrl":null,"logoUrl":"/api/v1/assets/games/arena.png"
+        }))
+        .unwrap(),
+    );
+    assert_eq!(
+        clip.game_ref.as_ref().unwrap().artwork().unwrap(),
+        "/api/v1/assets/games/arena.png"
+    );
+    s.track_posters();
+    assert_eq!(
+        s.browser.placeholders[hash].as_ref().unwrap().size(),
+        (24, 14)
+    );
+    let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+    let icon = cache.load(include_bytes!("../assets/tray-32.png").as_slice());
+    icon.wait().unwrap();
+    s.browser.icons.insert("arena".into(), icon);
+    assert!(s.browser.poll_artwork());
+    assert!(!s.browser.poll_artwork());
+    s.navigate(Page::Folders);
+    assert!(s.browser.placeholders.is_empty());
+}
+
+#[test]
 fn rune_plays_seeks_and_stops_a_library_stream() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clip.mp4");
@@ -1699,6 +1713,17 @@ fn rune_plays_seeks_and_stops_a_library_stream() {
     assert!((player.time() - 2.).abs() < 0.15, "{}", player.time());
     tap(&mut rt, "mute");
     assert!(!player.muted());
+    tap(&mut rt, "volume");
+    assert!((player.volume() - 0.5).abs() < 0.03);
+    tap(&mut rt, "speed");
+    assert!(bounds(&rt, "playback-options")[3] >= 220.);
+    tap(&mut rt, "speed-1.5");
+    assert!(rt.find("playback-menu").is_none());
+    assert_eq!(player.rate(), 1.5);
+    assert!(!player.is_playing());
+    tap(&mut rt, "quality");
+    tap(&mut rt, "quality-1");
+    assert!(rt.find("playback-menu").is_none());
     tap(&mut rt, "expand-video");
     assert!(rt.find("edit-clip").is_none());
     let press = |rt: &mut Runtime<State>, key| {
@@ -1723,4 +1748,26 @@ fn rune_plays_seeks_and_stops_a_library_stream() {
     assert!(rt.find("library-clip-0").is_some());
     assert!(!player.is_playing());
     assert!(rt.take_url_requests().is_empty());
+
+    let mut state = State::default();
+    scenes::sample_library(&mut state);
+    let mut rt = Runtime::new(state, ui::view, MIN, Env::default());
+    tap(&mut rt, "library-clip-0");
+    rt.update(|s, _| {
+        let p = s.browser.playback.as_mut().unwrap();
+        p.failed = false;
+        p.player = Some(player.clone());
+    });
+    for _ in 0..5 {
+        rt.frame(0.1);
+    }
+    let [x, _, w, _] = bounds(&rt, "expand-video");
+    assert!(x + w <= MIN.0, "{x} + {w}");
+    tap(&mut rt, "quality");
+    tap(&mut rt, "quality-2");
+    let playback = rt.state.browser.playback.as_ref().unwrap();
+    let tier = playback.rendition.as_ref().unwrap();
+    assert_eq!(tier.name, "480p");
+    assert_eq!(tier.version, "sample480");
+    assert!(rt.state.browser.player_menu.is_none());
 }

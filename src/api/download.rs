@@ -1,6 +1,6 @@
 //! The owner catalogue includes every clip. Only ready MP4s may enter
 //! the original download queue. A cut is an explicit, versioned export.
-use super::{Access, Api, checked, get_json};
+use super::{Api, checked, get_json};
 use crate::recent::{Clip, Response};
 use anyhow::{Context, Result, ensure};
 use reqwest::{StatusCode, header};
@@ -73,21 +73,12 @@ pub struct Listing {
 }
 
 impl Api {
-    fn require_read(&self) -> Result<()> {
-        ensure!(
-            self.access == Access::Library,
-            "Connect your library to read clips"
-        );
-        Ok(())
-    }
-
     pub fn library_page(
         &self,
         owner: &str,
         since: Option<&str>,
         cursor: Option<&str>,
     ) -> Result<Listing> {
-        self.require_read()?;
         let mut req = self
             .get("/me/clips")
             .timeout(Duration::from_secs(15))
@@ -117,7 +108,6 @@ impl Api {
 
     // Always check ownership, including for restores from locally cached history.
     pub fn original(&self, owner: &str, id: &str) -> Result<LibraryClip> {
-        self.require_read()?;
         let id = Uuid::parse_str(id)?;
         let item: Item = serde_json::from_value(get_json(
             self.get(&format!("/clips/{id}"))
@@ -134,7 +124,6 @@ impl Api {
 
     /// Request the full JPEG for the detail view. Bound buffered responses.
     pub fn poster(&self, id: Uuid, version: &str) -> Result<Vec<u8>> {
-        self.require_read()?;
         let response = checked(
             self.get(&format!("/clips/{id}/media/thumbnail"))
                 .query(&[("v", version)])
@@ -167,7 +156,6 @@ impl Api {
         output: &mut impl Write,
         mut progress: impl FnMut(u64, u64, f64) -> Result<()>,
     ) -> Result<()> {
-        self.require_read()?;
         let original = source
             .clip
             .original_size()

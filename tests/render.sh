@@ -23,13 +23,13 @@ activity-tabs --scene activity --size 760x500 --script tests/activity.json --fra
 browse --scene files --size 760x500 --script tests/browse.json --frames 60 --every 5 --strip
 LIST
     for scene in connect light-connect sign-in-error waiting no-folders light-no-folders sync-off single paused removing error \
-        recent light-recent game-search reconnect reconnect-library quota unlimited connect-library library-error \
+        recent light-recent game-search reconnect reconnect-library quota unlimited library-error \
         connected light-account library-account no-clips empty-library \
         activity light-activity activity-failed failed activity-search no-activity upload-all \
         archive light-archive download-setup download-settings downloads light-downloads restore library light-library library-detail folder-children save-clip upload downloading; do
         echo "$scene --scene $scene --size 760x500 --snap"
     done
-    for scene in connect sign-in-error folders files library library-detail save-clip archive download-setup download-settings connect-library upload activity failed \
+    for scene in connect sign-in-error folders files library library-detail save-clip archive download-setup download-settings upload activity failed \
         recent library-account no-folders no-activity; do
         echo "${scene}-narrow --scene $scene --size 360x360 --snap"
     done

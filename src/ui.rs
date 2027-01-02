@@ -247,6 +247,8 @@ impl Palette {
             && let Some(entry) = s.browser.visible().find(|row| row.source.id == id)
         {
             root.child(self.download_panel(s, entry))
+        } else if let Some(menu) = self.player_menu(s) {
+            root.child(menu)
         } else if s.uploading_all {
             root.child(self.upload_all_panel(s))
         } else if let Some(p) = &s.removing

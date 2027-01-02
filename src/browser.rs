@@ -23,8 +23,15 @@ pub enum Scope {
     Missing,
 }
 
+#[derive(Clone, Copy)]
+pub enum PlayerMenu {
+    Speed,
+    Quality,
+}
+
 #[derive(Default)]
 pub struct Browser {
+    pub player_menu: Option<PlayerMenu>,
     pub rows: Option<Vec<Row>>,
     indices: Vec<usize>,
     pub query: TextEdit,
@@ -35,6 +42,8 @@ pub struct Browser {
     pub saving: Option<Uuid>,
     pub posters: BTreeMap<Uuid, (String, rune::Image)>,
     pub icons: BTreeMap<String, rune::Image>,
+    pub placeholders: BTreeMap<String, Option<rune::Pixels>>,
+    ready_artwork: usize,
     pub playback: Option<Playback>,
     pub expanded: bool,
 }
@@ -42,6 +51,7 @@ pub struct Browser {
 pub struct Playback {
     pub id: Uuid,
     pub version: String,
+    pub rendition: Option<crate::recent::Rendition>,
     pub player: Option<rune::Player>,
     pub failed: bool,
     active: Arc<()>,
@@ -56,8 +66,46 @@ impl Drop for Playback {
 }
 
 impl Browser {
+    // Icons replace glyphs after decode. Posters keep their backdrop until upload.
+    pub fn poll_artwork(&mut self) -> bool {
+        let ready = self
+            .icons
+            .values()
+            .filter(|image| image.size().is_some())
+            .count()
+            + self
+                .posters
+                .values()
+                .filter(|(_, image)| image.is_resident())
+                .count();
+        let changed = self.ready_artwork != ready;
+        self.ready_artwork = ready;
+        changed
+    }
+
+    fn track_placeholders(&mut self, visible: bool) {
+        if !visible {
+            self.placeholders.clear();
+            return;
+        }
+        let hashes: Vec<_> = self
+            .visible()
+            .filter_map(|row| row.source.clip.thumb_blur_hash.clone())
+            .filter(|hash| hash.len() <= 166 && hash.is_ascii())
+            .collect();
+        self.placeholders.retain(|hash, _| hashes.contains(hash));
+        for hash in hashes {
+            self.placeholders.entry(hash).or_insert_with_key(|hash| {
+                blurhash::decode(hash, 24, 14, 1.)
+                    .ok()
+                    .map(|rgba| rune::Pixels::from_rgba(24, 14, rgba))
+            });
+        }
+    }
+
     pub fn select(&mut self, id: Option<Uuid>) {
         if self.selected != id || id.is_none() {
+            self.player_menu = None;
             self.playback = None;
             self.expanded = false;
         }
@@ -115,9 +163,14 @@ impl Browser {
                 r.source.id == playback.id
                     && r.source.clip.status == crate::recent::Status::Ready
                     && r.source.clip.source_version.as_deref() == Some(&playback.version)
+                    && playback
+                        .rendition
+                        .as_ref()
+                        .is_none_or(|tier| r.source.clip.renditions.contains(tier))
             })
         {
             self.playback = None;
+            self.player_menu = None;
             self.expanded = false;
         }
     }
@@ -156,15 +209,41 @@ impl Browser {
 
 impl State {
     pub fn play_clip(&mut self, id: Uuid, version: String) {
+        let tier = self
+            .browser
+            .visible()
+            .find(|row| row.source.id == id)
+            .and_then(|row| row.source.clip.playback_tier())
+            .cloned();
+        self.play_quality(id, version, tier);
+    }
+
+    pub fn play_quality(
+        &mut self,
+        id: Uuid,
+        version: String,
+        rendition: Option<crate::recent::Rendition>,
+    ) {
         if !self.connected || self.lib.library.is_none() || self.page != Page::Library {
             return;
         }
         self.browser.select(Some(id));
+        let resume = self
+            .browser
+            .playback
+            .as_ref()
+            .and_then(|p| p.player.as_ref())
+            .map(|p| (p.time(), p.is_playing(), p.volume(), p.muted(), p.rate()));
+        let (stream_version, name) = match &rendition {
+            Some(tier) => (tier.version.clone(), Some(tier.name.clone())),
+            None => (version.clone(), None),
+        };
         let active = Arc::new(());
         let request = Arc::downgrade(&active);
         self.browser.playback = Some(Playback {
             id,
-            version: version.clone(),
+            version,
+            rendition,
             player: None,
             failed: self.app.is_none() || self.posters.is_none(),
             active,
@@ -174,7 +253,7 @@ impl State {
         };
         let api = session.api.clone();
         std::thread::spawn(move || {
-            let result = api.playback(id, version, request.clone());
+            let result = api.playback(id, stream_version, name, request.clone());
             app.update(move |s, _| {
                 let Some(playback) = &mut s.browser.playback else {
                     return;
@@ -188,8 +267,20 @@ impl State {
                         if let Some(wake) = &s.player_waker {
                             player.set_waker(wake.clone());
                         }
-                        player.set_muted(false);
-                        player.play();
+                        if let Some((at, playing, volume, muted, rate)) = resume {
+                            player.set_volume(volume);
+                            player.set_muted(muted);
+                            player.set_rate(rate);
+                            player.seek(at);
+                            if playing {
+                                player.play();
+                            } else {
+                                player.pause();
+                            }
+                        } else {
+                            player.set_muted(false);
+                            player.play();
+                        }
                         playback.player = Some(player);
                     }
                     Err(error) if error.is::<SessionExpired>() => s.send(Command::Expired),
@@ -238,22 +329,18 @@ impl State {
     }
 
     pub fn track_posters(&mut self) {
+        let visible = self.page == Page::Library && self.connected && self.lib.library.is_some();
+        self.browser.track_placeholders(visible);
         let Some(posters) = &mut self.posters else {
             return;
         };
         let mut wanted = Vec::new();
-        if self.page == Page::Library && self.connected && self.lib.library.is_some() {
+        if visible {
             for row in self.browser.visible() {
                 if let Some(version) = &row.source.clip.thumb_version {
                     wanted.push(Artwork::Poster(row.source.id, version.clone()));
                 }
-                if let Some(path) = row
-                    .source
-                    .clip
-                    .game_ref
-                    .as_ref()
-                    .and_then(|g| g.icon_url.as_ref())
-                {
+                if let Some(path) = row.source.clip.game_ref.as_ref().and_then(|g| g.artwork()) {
                     let icon = Artwork::Icon(path.clone());
                     if !wanted.contains(&icon) {
                         wanted.push(icon);
@@ -268,6 +355,7 @@ impl State {
             .icons
             .retain(|url, _| wanted.contains(&Artwork::Icon(url.clone())));
         if posters.wanted != wanted || posters.retry.is_some_and(|t| t <= Instant::now()) {
+            self.browser.ready_artwork = 0;
             posters.wanted = wanted;
             posters.retry = None;
             let missing = posters
@@ -361,7 +449,9 @@ impl Posters {
                                 && s.browser.matches(id, &version)
                                 && let Some(cache) = &s.images
                             {
-                                s.browser.posters.insert(id, (version, cache.load(data)));
+                                let image = cache.load(data);
+                                image.warm();
+                                s.browser.posters.insert(id, (version, image));
                             }
                         }),
                         Err(e) if e.is::<SessionExpired>() => {

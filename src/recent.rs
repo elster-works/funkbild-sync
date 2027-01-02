@@ -114,6 +114,27 @@ pub struct GameRef {
     pub slug: String,
     #[serde(rename = "iconUrl", skip_serializing_if = "Option::is_none")]
     pub icon_url: Option<String>,
+    #[serde(rename = "logoUrl", skip_serializing_if = "Option::is_none")]
+    pub logo_url: Option<String>,
+}
+
+impl GameRef {
+    pub fn artwork(&self) -> Option<&String> {
+        self.icon_url
+            .as_ref()
+            .filter(|url| !url.is_empty())
+            .or(self.logo_url.as_ref())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Rendition {
+    pub name: String,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
+    pub hdr: bool,
+    pub version: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -140,9 +161,20 @@ pub struct Clip {
     pub duration_ms: Option<u64>,
     pub trim_start_ms: Option<u64>,
     pub thumb_version: Option<String>,
+    pub thumb_blur_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub renditions: Vec<Rendition>,
 }
 
 impl Clip {
+    // Prefer a display-sized SDR encode to a high-bitrate recording.
+    pub fn playback_tier(&self) -> Option<&Rendition> {
+        self.renditions
+            .iter()
+            .filter(|tier| tier.height > 0 && !tier.version.is_empty())
+            .min_by_key(|tier| (tier.hdr, tier.height.abs_diff(720)))
+    }
+
     pub fn original_size(&self) -> Option<u64> {
         if self.status == Status::Ready
             && self.media_kind.as_deref() == Some("video")
@@ -269,6 +301,7 @@ pub struct Monitor {
     tx: Arc<mpsc::Sender<Request>>,
     tracked: Vec<String>,
     pub avatar: Option<rune::Image>,
+    avatar_ready: bool,
 }
 impl Monitor {
     // Load once per session, independently of transfers, storage and sign-in.
@@ -293,6 +326,16 @@ impl Monitor {
                 });
             }
         });
+    }
+
+    // The header shows initials until decode finishes, so Rune hasn't seen
+    // the image pixels yet. Rebuild the view once on the cache wake.
+    pub fn poll_avatar(&mut self) -> bool {
+        if self.avatar_ready || self.avatar.as_ref().and_then(rune::Image::size).is_none() {
+            return false;
+        }
+        self.avatar_ready = true;
+        true
     }
 
     pub fn storage(&self) {
@@ -320,8 +363,7 @@ pub fn start(api: Api, app: rune::AppHandle<State>, mut cache: Cache) -> mpsc::R
     let tx = Arc::new(tx);
     let session = Arc::downgrade(&tx);
     let initial = cache.clone();
-    let posters = (api.access == crate::api::Access::Library)
-        .then(|| crate::browser::Posters::start(api.clone(), app.clone()));
+    let posters = Some(crate::browser::Posters::start(api.clone(), app.clone()));
     let profile = api.clone();
     app.update(move |s, _| {
         s.posters = posters;
@@ -330,6 +372,7 @@ pub fn start(api: Api, app: rune::AppHandle<State>, mut cache: Cache) -> mpsc::R
             tx,
             tracked: Vec::new(),
             avatar: None,
+            avatar_ready: false,
         };
         if let Some(app) = &s.app {
             monitor.load_avatar(profile, s.user.id.clone(), app.clone());
@@ -449,6 +492,24 @@ pub fn start(api: Api, app: rune::AppHandle<State>, mut cache: Cache) -> mpsc::R
 mod tests {
     use super::*;
     use crate::library::{Record, Stamp};
+
+    #[test]
+    fn avatar_decode_requests_one_redraw_without_opening_the_account_menu() {
+        let (tx, _) = mpsc::channel();
+        let mut monitor = Monitor {
+            tx: Arc::new(tx),
+            tracked: Vec::new(),
+            avatar: None,
+            avatar_ready: false,
+        };
+        assert!(!monitor.poll_avatar());
+        let cache = rune::ImageCache::new(Arc::new(|| {}));
+        let image = cache.load(include_bytes!("../assets/tray-32.png").as_slice());
+        image.wait().unwrap();
+        monitor.avatar = Some(image);
+        assert!(monitor.poll_avatar());
+        assert!(!monitor.poll_avatar());
+    }
 
     fn info() -> Clip {
         serde_json::from_value(serde_json::json!({

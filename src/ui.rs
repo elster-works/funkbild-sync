@@ -3,12 +3,14 @@ mod account;
 mod activity;
 mod bar;
 mod brand;
+mod browser;
 mod clips;
 mod downloads;
 mod folders;
 mod history;
 mod icons;
 mod picker;
+mod player;
 mod primitives;
 mod recordings;
 mod theme;
@@ -22,7 +24,7 @@ use theme::Palette;
 
 /// Height of the header, which is also the macOS titlebar.
 pub const HEADER: f32 = 56.;
-/// The header, the page and the bar share one centered column.
+/// Single-column pages stay readable even on wide displays.
 const COLUMN: f32 = 1040.;
 const MARGIN: f32 = 28.;
 /// Below this width the header has no room to spell out failures.
@@ -42,28 +44,29 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let chrome = cx.chrome_insets();
     let margin = palette.margin();
-    let column = ((palette.viewport.0 - COLUMN) / 2.).max(0.);
-    // Clear the traffic lights where they sit on the header.
+    // Keep the titlebar anchored to the window, independently of page width.
     let lead = if chrome.height > 0. {
-        (chrome.leading + 12. - column).max(margin)
+        (chrome.leading + 12.).max(margin)
     } else {
         margin
     };
-    let first_run = s.first_run();
-    let compact_brand = !first_run && palette.viewport.0 - lead < 460.;
-    let header = row()
+    let first_run = !s.connected && s.lib.first_sign_in();
+    let available = palette.viewport.0 - lead - margin;
+    let compact_brand = !first_run && available < 440.;
+    let mut header = row()
         .key("toolbar")
         .w_full()
-        .max_w(COLUMN)
         .h(HEADER)
         .pl(lead)
         .pr(margin)
-        .center_y()
-        .child(if compact_brand {
+        .center_y();
+    if first_run || available >= 300. {
+        header = header.child(if compact_brand {
             palette.mark(26.)
         } else {
             palette.logo(26.)
         });
+    }
     let band = |header: El| {
         let band = col().w_full().items_center().child(header);
         if chrome.height > 0. {
@@ -96,25 +99,13 @@ fn place(p: &Path) -> String {
         .unwrap_or_else(|| p.display().to_string())
 }
 
-impl State {
-    /// Nothing works before the first sign-in, so it gets the whole window.
-    fn first_run(&self) -> bool {
-        !self.connected
-            && !self.lib.signed_in
-            && self.lib.instance.is_empty()
-            && self.lib.roots.is_empty()
-            && self.lib.downloads.is_none()
-    }
-}
-
 impl Palette {
     pub(super) fn margin(&self) -> f32 {
         if self.viewport.0 < 560. { 16. } else { MARGIN }
     }
 
     fn nav(&self, s: &State, page: Page, id: &str, title: &str) -> El {
-        let selected = s.page == page
-            || (page == Page::Folders && matches!(s.page, Page::TwoWay | Page::ServerOnly));
+        let selected = s.page == page || (page == Page::Folders && s.page == Page::Downloads);
         // On the page itself, the Failed tab says this.
         let failed = if page == Page::Activity && !selected {
             s.failures()
@@ -172,17 +163,8 @@ impl Palette {
         header
             .child(el().w(gap))
             .child(self.nav(s, Page::Folders, "folders", "Folders"))
+            .child(self.nav(s, Page::Library, "library", "Library"))
             .child(self.nav(s, Page::Activity, "activity-page", "Activity"))
-            .child(self.nav(
-                s,
-                Page::Recent,
-                "recent",
-                if self.viewport.0 < 420. {
-                    "Recent"
-                } else {
-                    "Recent clips"
-                },
-            ))
             .child(flex())
             .child(self.account_button(s))
     }
@@ -223,9 +205,8 @@ impl Palette {
             match s.page {
                 Page::Folders => self.folders(s),
                 Page::Activity => self.activity(s),
-                Page::Recent => self.recent_grid(s),
-                Page::TwoWay => self.two_way(s),
-                Page::ServerOnly => self.server_only(s),
+                Page::Library => self.library(s),
+                Page::Downloads => self.download_settings(s),
             }
         };
         let mut content = col()
@@ -233,13 +214,18 @@ impl Palette {
             .grow(1.)
             .min_h(0.)
             .w_full()
-            .max_w(COLUMN)
+            .max_w(
+                if s.folder.is_some() || s.page == Page::Library && s.lib.library.is_some() {
+                    1680.
+                } else {
+                    COLUMN
+                },
+            )
             .px(self.margin())
             .pt(if self.viewport.1 < 440. { 14. } else { 20. })
             .gap(12.)
             .child(body);
-        // Two-way setup places the notice next to its approval controls.
-        if !s.error.is_empty() && s.page != Page::TwoWay {
+        if !s.error.is_empty() {
             content = content.child(col().pb(12.).child(self.notice("error", &s.error)));
         } else if self.viewport.0 < INLINE_FAILURES && s.page != Page::Activity && s.failures() > 0
         {
@@ -257,6 +243,12 @@ impl Palette {
         }
         if s.account_open {
             root.child(self.account_panel(s))
+        } else if let Some(id) = s.browser.saving
+            && let Some(entry) = s.browser.visible().find(|row| row.source.id == id)
+        {
+            root.child(self.download_panel(s, entry))
+        } else if let Some(menu) = self.player_menu(s) {
+            root.child(menu)
         } else if s.uploading_all {
             root.child(self.upload_all_panel(s))
         } else if let Some(p) = &s.removing

@@ -8,8 +8,6 @@ use rune::{
 pub(super) const PAGE_GAP: f32 = 16.;
 /// Widest a page of questions gets.
 pub(super) const FORM: f32 = 600.;
-/// Shared width of trailing row actions and the status that replaces them.
-pub(super) const SLOT: f32 = 128.;
 /// Padding inside a control. Column labels use it to line up with the text.
 pub(super) const INSET: f32 = 10.;
 
@@ -143,6 +141,52 @@ impl Palette {
             ))
     }
 
+    /// Full-page introductions use a single column. Give wrapped text the
+    /// available width before centering the illustration and actions.
+    pub(super) fn introduction(
+        &self,
+        picture: &'static Icon,
+        title: &str,
+        detail: &str,
+        actions: Option<El>,
+    ) -> El {
+        let short = self.viewport.1 < 440.;
+        let words = col()
+            .w_full()
+            .gap(7.)
+            .child(
+                txt(title, 18., 600., self.fg)
+                    .key("intro-title")
+                    .align(rune::Align::Center)
+                    .wrap(),
+            )
+            .child(
+                self.prose(detail)
+                    .key("intro-detail")
+                    .align(rune::Align::Center),
+            );
+        let group = col()
+            .w_full()
+            .max_w(368.)
+            .items_center()
+            .gap(if short { 8. } else { 18. })
+            .child(
+                icon(picture, if short { 40. } else { 64. })
+                    .key("intro-icon")
+                    .color(self.faint)
+                    .a11y_hidden(),
+            )
+            .child(words)
+            .children(actions);
+        // Spacers collapse when a notice leaves little room for the prompt.
+        scroll_list("empty")
+            .items_center()
+            .pb(if short { 14. } else { 20. })
+            .child(flex())
+            .child(group)
+            .child(flex())
+    }
+
     pub(super) fn empty(&self, title: &str, detail: &str) -> El {
         let mut empty = col()
             .grow(1.)
@@ -266,16 +310,8 @@ impl Palette {
     }
 
     /// `quiet` dims a switch whose folder is paused. The choice still stands.
-    pub(super) fn switch(
-        &self,
-        key: String,
-        label: String,
-        on: bool,
-        quiet: bool,
-        press: impl Fn(&mut State) + 'static,
-    ) -> El {
-        let track = el()
-            .size(36., 20.)
+    pub(super) fn switch_track(&self, on: bool, quiet: bool) -> El {
+        el().size(36., 20.)
             .radius(10.)
             .fill(match (on, quiet) {
                 (true, false) => self.fg,
@@ -287,7 +323,17 @@ impl Palette {
                     .radius(8.)
                     .fill(if on { self.on_ink } else { self.thumb })
                     .absolute(if on { 18. } else { 2. }, 2.),
-            );
+            )
+    }
+
+    pub(super) fn switch(
+        &self,
+        key: String,
+        label: String,
+        on: bool,
+        quiet: bool,
+        press: impl Fn(&mut State) + 'static,
+    ) -> El {
         el().key(key)
             .role("switch")
             .label(label)
@@ -298,7 +344,7 @@ impl Palette {
             .center()
             .radius(8.)
             .on_press(press)
-            .child(track)
+            .child(self.switch_track(on, quiet))
     }
 
     pub(super) fn field(

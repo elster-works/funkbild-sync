@@ -1,6 +1,6 @@
 //! Every transfer in one list, with whatever each row still lets you do.
 use super::clips::{amount, clip_time, clip_url, edited_title};
-use super::icons::{ARROW, SEARCH};
+use super::icons::{ARROW, SEARCH, TRANSFERS};
 use super::primitives::{ButtonStyle, INSET, flex, scroll_list, txt};
 use super::{Palette, name};
 use crate::{
@@ -26,23 +26,31 @@ struct Columns {
 }
 
 impl State {
-    fn nothing_active(&self) -> (&'static str, String) {
-        let query = self.filter.query.text.trim();
+    fn nothing_active(&self) -> (&'static str, &'static str) {
         if self.sign_in.is_some() {
-            ("Waiting for sign-in", String::new())
+            ("Waiting for sign-in", "")
         } else if self.can_reconnect() {
-            ("Sign in to see activity", String::new())
-        } else if !query.is_empty() {
-            ("No matches", format!("Nothing here matches “{query}”."))
+            ("Sign in to see activity", "")
+        } else if !self.filter.query.text.trim().is_empty() {
+            (
+                "No matching transfers",
+                "Try another clip, file or folder name.",
+            )
         } else {
             match self.filter.tab {
                 Tab::All => (
-                    "Nothing yet",
-                    "Recordings show up here once they start to upload.".into(),
+                    "No transfers yet",
+                    "Uploads and downloads on this computer appear here.",
                 ),
-                Tab::Progress => ("Nothing in progress", String::new()),
-                Tab::Failed => ("Nothing failed", String::new()),
-                Tab::Done => ("Nothing done yet", String::new()),
+                Tab::Progress => ("No transfers in progress", ""),
+                Tab::Failed => (
+                    "No failed transfers",
+                    "If a transfer fails, you can retry it here.",
+                ),
+                Tab::Done => (
+                    "No completed transfers",
+                    "Finished transfers and skipped recordings appear here.",
+                ),
             }
         }
     }
@@ -50,6 +58,13 @@ impl State {
 
 impl Palette {
     pub(super) fn activity(&self, s: &State) -> El {
+        if s.activity.is_empty() && s.filter.query.text.is_empty() && s.filter.tab == Tab::All {
+            let (title, detail) = s.nothing_active();
+            if detail.is_empty() {
+                return self.empty(title, detail);
+            }
+            return self.introduction(&TRANSFERS, title, detail, None);
+        }
         let (rows, pages) = s.visible_activity();
         let page = col()
             .key("activity")
@@ -59,7 +74,7 @@ impl Palette {
             .child(self.activity_tools(s));
         if rows.is_empty() {
             let (title, detail) = s.nothing_active();
-            return page.child(self.empty(title, &detail));
+            return page.child(self.empty(title, detail));
         }
         let columns = Columns {
             picture: self.viewport.0 >= 440.,

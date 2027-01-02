@@ -29,17 +29,20 @@ func TestRuneSync(t *testing.T) {
 	f := setup(t)
 	user := testutil.CreateUser(t, f.Pool, testutil.UserOptions{})
 	path := makeMP4(t, t.TempDir(), 2)
+	cut := makeMP4(t, t.TempDir(), 1)
+	poster := cut + ".jpg"
+	testutil.NoError(t, exec.Command("ffmpeg", "-loglevel", "error", "-i", cut, "-frames:v", "1", poster).Run())
 	file, err := os.Stat(path)
 	testutil.NoError(t, err)
 	f.setQuota(user.ID, file.Size())
 	token := auth.RandomToken(32)
 	f.Exec(`insert into auth_session (token_hash, user_id, expires_at, client_kind, permissions, device_name)
-        values ($1, $2, now() + interval '1 day', 'device', ARRAY['clips:upload_draft'], 'Funkbild Sync')`,
+        values ($1, $2, now() + interval '1 day', 'device', ARRAY['clips:read','clips:upload_draft'], 'Funkbild Sync')`,
 		auth.HashToken(token), user.ID)
-	twoWay := auth.RandomToken(32)
+	libraryToken := auth.RandomToken(32)
 	f.Exec(`insert into auth_session (token_hash, user_id, expires_at, client_kind, permissions, device_name)
         values ($1, $2, now() + interval '1 day', 'device', ARRAY['clips:read','clips:upload_draft'], 'Funkbild Sync')`,
-		auth.HashToken(twoWay), user.ID)
+		auth.HashToken(libraryToken), user.ID)
 	sessions := testutil.Sessions(f.Pool)
 	fake := gamestest.NewSteamGridDB(t)
 	fake.Data("/search/autocomplete/CONTROL%20Resonant", `[{"id":5512140,"name":"CONTROL Resonant","types":["game"],"verified":true}]`)
@@ -62,10 +65,13 @@ func TestRuneSync(t *testing.T) {
 		Clips: clips.NewStore(f.Pool), Sessions: sessions, Storage: f.storage, Config: f.cfg,
 	}.Register(reads)
 	mux := http.NewServeMux()
+	mux.Handle("GET /api/v1/me", sessions.Attach(reads))
 	mux.Handle("GET /api/v1/me/storage", sessions.Attach(reads))
 	mux.Handle("GET /api/v1/me/clips", sessions.Attach(reads))
 	mux.Handle("GET /api/v1/clips/{clipId}", sessions.Attach(reads))
 	mux.Handle("GET /api/v1/clips/{clipId}/media/original", sessions.Attach(reads))
+	mux.Handle("GET /api/v1/clips/{clipId}/media/source", sessions.Attach(reads))
+	mux.Handle("GET /api/v1/clips/{clipId}/media/thumbnail", sessions.Attach(reads))
 	mux.Handle("/api/v1/games/", sessions.Attach(discovery))
 	// Verify a real FFmpeg frame made it through initiation.
 	mux.HandleFunc("PUT /api/v1/clips/{clipId}/upload/parts/{part}", func(w http.ResponseWriter, r *http.Request) {
@@ -78,18 +84,27 @@ func TestRuneSync(t *testing.T) {
 		f.Handler.ServeHTTP(w, r)
 	})
 	// Test-only admin and owner actions, separate from the scoped Sync API.
-	// This fixture has no encoder. Commit the generated MP4 as the source
-	// so the real owner listing and original-media handlers can serve it.
+	// Simulate the encoder committing a trim. The private poster, one-second
+	// cut and full two-second recording go through the real media handlers.
 	mux.HandleFunc("POST /api/v1/fixture/ready/{clipId}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("clipId")
-		key := storage.ClipAssetDir(id) + "/source.mp4"
+		dir := storage.ClipAssetDir(id)
+		key, playback, thumb := dir+"/source.mp4", dir+"/cut-run1.mp4", dir+"/thumb-run1.jpg"
 		// Copy the bytes. A hardlink would couple the recording's mtime to
 		// publishing the source on the server.
 		size, err := f.storage.Clips.PutFile(key, path)
 		if err == nil {
+			_, err = f.storage.Clips.PutFile(playback, cut)
+		}
+		if err == nil {
+			_, err = f.storage.Thumbnails.PutFile(thumb, poster)
+		}
+		if err == nil {
 			_, err = f.Pool.Exec(r.Context(), `update clip set status='ready', source_key=$2,
-                source_content_type='video/mp4',source_size_bytes=$3,updated_at=now() where id=$1 and author_id=$4`,
-				id, key, size, user.ID)
+                source_content_type='video/mp4',source_size_bytes=$3,source_duration_ms=2000,
+                trim_start_ms=0,trim_end_ms=1000,duration_ms=1000,cut_key=$5,thumb_key=$6,
+                updated_at=now() where id=$1 and author_id=$4`,
+				id, key, size, user.ID, playback, thumb)
 		}
 		if err != nil {
 			t.Errorf("commit original: %v", err)
@@ -120,7 +135,8 @@ func TestRuneSync(t *testing.T) {
 	defer server.Close()
 	cmd := exec.Command(os.Getenv("SYNC_TEST_BINARY"), "--ignored", "--exact", "api::tests::server_fixture")
 	cmd.Env = append(os.Environ(), "SYNC_TEST_URL="+server.URL, "SYNC_TEST_TOKEN="+token,
-		"SYNC_TEST_FILE="+path, "SYNC_TEST_TWO_WAY="+twoWay, "SYNC_TEST_USER="+user.ID)
+		"SYNC_TEST_FILE="+path, "SYNC_TEST_CUT="+cut, "SYNC_TEST_POSTER="+poster,
+		"SYNC_TEST_LIBRARY="+libraryToken, "SYNC_TEST_USER="+user.ID)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("Sync upload: %v\n%s", err, output)
 	}

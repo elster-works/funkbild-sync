@@ -16,6 +16,17 @@ pub struct Recording {
 }
 pub type Index = BTreeMap<PathBuf, Vec<Recording>>;
 
+pub struct LocalPlayer {
+    pub path: PathBuf,
+    pub player: rune::Player,
+}
+
+impl Drop for LocalPlayer {
+    fn drop(&mut self) {
+        self.player.pause();
+    }
+}
+
 pub fn index(scan: &Scan, history: Option<&Library>) -> Index {
     let mut files = Index::new();
     for (path, &stamp) in &scan.clips {
@@ -52,33 +63,9 @@ impl State {
         &rows[start..(start + PAGE_SIZE).min(rows.len())]
     }
 
-    pub fn visible_originals(&self) -> &[crate::api::Original] {
-        let start = (self.restore_page * PAGE_SIZE).min(self.server_only.len());
-        &self.server_only[start..(start + PAGE_SIZE).min(self.server_only.len())]
-    }
-
-    pub fn show_restore_page(&mut self, page: usize) {
-        self.restore_page = page;
-        self.track_files();
-        self.refresh_page();
-    }
-
-    // Hide a second deletion as soon as the monitor confirms it, including
-    // for older clips outside Recent. A long transfer may be blocking a scan.
-    pub fn update_missing_copies(&mut self) {
-        let count = self.server_only.len();
-        self.server_only.retain(|source| {
-            !self
-                .metadata
-                .get(&source.id.to_string())
-                .is_some_and(|m| m.unavailable)
-        });
-        if self.server_only.len() != count {
-            self.track_files();
-        }
-    }
-
     pub fn browse(&mut self, folder: Option<PathBuf>, page: usize) {
+        self.local_player = None;
+        self.browser.expanded = false;
         self.folder = folder;
         self.uploading_all = false;
         self.file_page = page;
@@ -94,7 +81,9 @@ impl State {
                     .iter()
                     .filter_map(|file| Some(file.remote.as_ref()?.id.clone())),
             );
-        } else if self.page == Page::Recent {
+        } else if self.page == Page::Library && self.lib.library.is_some() {
+            monitor.open(self.browser.visible().map(|r| r.source.id.to_string()));
+        } else if self.page == Page::Library {
             monitor.open(self.recent.iter().map(|r| r.remote.id.clone()));
         } else if self.page == Page::Activity {
             monitor.open(
@@ -103,8 +92,6 @@ impl State {
                     .iter()
                     .filter_map(|e| Some(e.remote.as_ref()?.id.clone())),
             );
-        } else if self.page == Page::ServerOnly {
-            monitor.open(self.visible_originals().iter().map(|r| r.id.to_string()));
         }
     }
 
@@ -131,16 +118,22 @@ impl State {
     }
 
     pub fn track_files(&mut self) {
+        if self
+            .local_player
+            .as_ref()
+            .is_some_and(|p| !self.folder_files().iter().any(|f| f.path == p.path))
+        {
+            self.local_player = None;
+            self.browser.expanded = false;
+        }
         self.file_page = self
             .file_page
             .min(self.folder_files().len().saturating_sub(1) / PAGE_SIZE);
         let mut ids: Vec<_> = self.recent.iter().map(|r| r.remote.id.clone()).collect();
-        self.restore_page = self
-            .restore_page
-            .min(self.server_only.len().saturating_sub(1) / PAGE_SIZE);
-        if self.page == Page::ServerOnly {
-            for source in self.visible_originals() {
-                let id = source.id.to_string();
+        self.track_posters();
+        if self.page == Page::Library {
+            for row in self.browser.visible() {
+                let id = row.source.id.to_string();
                 if !ids.contains(&id) {
                     ids.push(id);
                 }

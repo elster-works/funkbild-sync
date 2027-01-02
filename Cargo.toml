@@ -6,7 +6,7 @@ license = "MIT"
 repository = "https://github.com/elster-works/funkbild-sync"
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "3c791263323adfbae011b066441ac582334d3971", default-features = false, features = ["devtools","dbus","cpu-boot","embedded-fonts","jpeg","png","svg","x11","wayland-csd-frame","wayland-csd-title","json","native-file-dialog"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "3c791263323adfbae011b066441ac582334d3971", default-features = false, features = ["media","devtools","dbus","cpu-boot","embedded-fonts","ico","jpeg","png","webp","svg","x11","wayland-csd-frame","wayland-csd-title","json","native-file-dialog"] }
 anyhow = "1"
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 base64 = "0.22"
@@ -23,12 +23,14 @@ keyring = {version="3",features=["sync-secret-service","crypto-rust","apple-nati
 tempfile = "3"
 fs2 = "0.4"
 rfd = "0.17"
+blurhash = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Without default features Rune has no macOS GPU backend or Edit menu.
-rune = { git = "https://github.com/anomalyco/rune", rev = "3c791263323adfbae011b066441ac582334d3971", default-features = false, features = ["metal-backend","macos-standard-menus"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "3c791263323adfbae011b066441ac582334d3971", default-features = false, features = ["metal-backend","macos-standard-menus","macos-media"] }
 
 [target.'cfg(windows)'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "3c791263323adfbae011b066441ac582334d3971", default-features = false, features = ["windows-media"] }
 # The pinned Rune revision uses PROPVARIANT in its Windows jump list.
 windows = { version = "0.62", features = ["Win32_System_Variant"] }
 

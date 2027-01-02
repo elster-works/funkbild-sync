@@ -1,6 +1,6 @@
 //! Recent clips: a grid of pictures in the window, a short list in the tray.
 use super::clips::{clip_time, clip_url, recent_title};
-use super::icons::{CHECK, LINK};
+use super::icons::{CHECK, CLIPS, LINK};
 use super::primitives::{flex, scroll_list, txt};
 use super::{Palette, name};
 use crate::{State, recent};
@@ -20,8 +20,6 @@ struct Entry<'a> {
     failure: Option<&'a str>,
     when: String,
     url: Option<String>,
-    /// The recording is on Funkbild and not on this computer.
-    remote_only: bool,
     /// The recording is on this computer and not on Funkbild.
     local_only: bool,
 }
@@ -51,9 +49,6 @@ impl State {
                         .map(|c| c.failure_reason.as_deref().unwrap_or("Processing failed")),
                     when,
                     url: clip_url(&self.lib.instance, &item.remote, meta),
-                    remote_only: !local
-                        && !missing
-                        && clip.is_some_and(|c| c.status == recent::Status::Ready),
                     local_only: local && missing,
                 }
             })
@@ -77,14 +72,20 @@ impl State {
 }
 
 impl Palette {
+    fn empty_history(&self, s: &State) -> El {
+        let (title, detail) = s.nothing_recent();
+        if detail.is_empty() {
+            return self.empty(title, detail);
+        }
+        self.introduction(&CLIPS, title, detail, None)
+    }
+
     pub(super) fn recent_grid(&self, s: &State) -> El {
         let entries = s.entries(false);
-        let list = scroll_list("history");
         if entries.is_empty() {
-            let (title, detail) = s.nothing_recent();
-            return list.center().child(self.empty(title, detail));
+            return self.empty_history(s);
         }
-        list.child(
+        scroll_list("history").child(
             el().auto_fit_columns(CARD)
                 .gaps(24., 16.)
                 .pb(24.)
@@ -152,9 +153,7 @@ impl Palette {
             .clone()
             .filter(|_| s.shareable(id))
             .map(|url| self.copy_link(s, format!("copy-{i}"), id, url));
-        if entry.remote_only && s.lib.downloads.is_some() {
-            card.child(row().gap(4.).child(self.restore(s, i, id)).children(share))
-        } else if entry.local_only {
+        if entry.local_only {
             card.child(if s.reuploads.contains(id) {
                 let active = s
                     .progress
@@ -181,8 +180,7 @@ impl Palette {
             if s.sign_in.is_some() {
                 return list;
             }
-            let (title, detail) = s.nothing_recent();
-            return list.center().child(self.empty(title, detail).px(24.));
+            return self.empty_history(s).px(24.);
         }
         // Dates stay in one column when only some clips have a link to copy.
         let links = entries

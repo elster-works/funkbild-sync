@@ -1,4 +1,5 @@
 //! Recording folders and the choices made for each of them.
+use super::icons::RECORDINGS;
 use super::primitives::{ButtonStyle, INSET, counted, flex, scroll_list, txt};
 use super::{Palette, name, place};
 use crate::{Command, State};
@@ -49,8 +50,8 @@ impl Palette {
             return self.no_folders(s);
         }
         let mut list = scroll_list("tree").gap(24.).pb(24.);
-        if let Some(dir) = &s.lib.downloads {
-            list = list.child(self.download_folder(s, dir).key("downloads-folder"));
+        if s.lib.library.is_some() {
+            list = list.child(self.download_folder(s).key("downloads-folder"));
         }
         let mut i = 0;
         for (index, root) in s.lib.roots.iter().enumerate() {
@@ -130,9 +131,6 @@ impl Palette {
                     .child(self.block(rows)),
             );
         }
-        if s.connected && s.lib.downloads.is_none() {
-            list = list.child(self.offer_downloads());
-        }
         let coverage = if self.viewport.0 < 480. {
             self.hint(self.coverage(s))
                 .grow(1.)
@@ -143,7 +141,7 @@ impl Palette {
             self.hint(self.coverage(s)).grow(1.).min_w(0.).truncate()
         };
         col()
-            .key("library")
+            .key("folder-tree")
             .grow(1.)
             .min_h(0.)
             .gap(12.)
@@ -158,6 +156,9 @@ impl Palette {
 
     /// Says what the Upload switches do, in terms of what they're set to.
     fn coverage(&self, s: &State) -> String {
+        if s.connected && !s.lib.running && s.lib.has_active_folder() {
+            return "Automatic sync is off. Turn it on in the account menu.".into();
+        }
         let dirs = || {
             s.folders
                 .keys()
@@ -177,32 +178,33 @@ impl Palette {
     }
 
     fn no_folders(&self, s: &State) -> El {
-        let mut choices = if self.viewport.0 < 420. {
-            col().w_full().max_w(240.).gap(8.)
-        } else {
-            row().gap(8.)
-        }
-        .child(self.button(
-            "choose",
-            "Choose recording folder",
-            ButtonStyle::Primary,
-            choose,
-        ));
-        if s.connected {
-            choices = choices.child(self.button(
-                "two-way",
-                "Only download clips",
-                ButtonStyle::Secondary,
-                |s, _| s.navigate(crate::Page::TwoWay),
-            ));
-        }
-        col().key("empty").grow(1.).center().gap(20.).child(
-            self.empty(
-                "Where do your recordings go?",
-                "Choose the folder your recorder saves to. Nothing uploads until you turn on Upload for a folder inside it.",
+        let mut choices = col().items_center().gap(6.).child(
+            self.button(
+                "choose",
+                "Choose recording folder",
+                ButtonStyle::Primary,
+                choose,
             )
-            .grow(0.),
-        ).child(choices)
+            .h(36.),
+        );
+        if s.connected {
+            let mut links = row().center_y().gap(4.).child(self.button(
+                "browse-library",
+                "Browse Library",
+                ButtonStyle::Quiet,
+                |s, _| s.navigate(crate::Page::Library),
+            ));
+            if s.lib.library.is_some() {
+                links = links.child(self.manage_downloads());
+            }
+            choices = choices.child(links);
+        }
+        self.introduction(
+            &RECORDINGS,
+            "Where do you save recordings?",
+            "Choose which folders upload new recordings as private drafts. Existing recordings stay local.",
+            Some(choices),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

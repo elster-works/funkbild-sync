@@ -2,8 +2,10 @@
 use super::icons::DOWN;
 use super::primitives::{ButtonStyle, INSET, flex, scroll_list, txt};
 use super::{HEADER, Palette};
-use crate::{Command, State, api::Access, recent::Storage, transfer::storage_size};
+use crate::{Command, State, recent::Storage, transfer::storage_size};
 use rune::{ColorScheme, El, TextEdit, Tx, col, el, icon, row};
+
+pub(super) const SIGN_IN: &str = "Sign in";
 
 pub(super) fn hostname(origin: &str) -> &str {
     origin
@@ -14,17 +16,13 @@ pub(super) fn hostname(origin: &str) -> &str {
 }
 
 fn connect(s: &mut State, _: &mut Tx) {
-    sign_in(s, Access::for_sign_in(&s.url.text, &s.lib));
-}
-
-fn sign_in(s: &mut State, access: Access) {
     if s.sign_in.is_some() {
         return;
     }
     s.sign_in = Some(crate::api::SignIn::Checking);
     s.login_error = None;
     s.error.clear();
-    s.send(Command::Connect(s.url.text.clone(), access));
+    s.send(Command::Connect(s.url.text.clone()));
 }
 
 impl Palette {
@@ -35,16 +33,16 @@ impl Palette {
             .dialog("welcome", "Sign in to Funkbild")
             .w_full()
             .max_w(368.)
-            .padding(if tight { 20. } else { 24. })
-            .gap(if self.viewport.1 < 440. { 16. } else { 20. })
+            .padding(if tight { 16. } else { 24. })
+            .gap(if self.viewport.1 < 440. { 12. } else { 20. })
             .fill(self.surface)
             .child(
                 col()
                     .gap(6.)
                     .child(txt("Sign in to your server", 18., 600., self.fg))
-                    .child(
-                        self.prose("New recordings upload there as private drafts. You decide what to publish."),
-                    ),
+                    .child(self.prose(
+                        "Upload private drafts and browse your clips. You choose what to download.",
+                    )),
             );
         card = card.child(if s.sign_in.is_some() {
             self.approval(s)
@@ -82,7 +80,6 @@ impl Palette {
     }
 
     fn sign_in_form(&self, s: &State) -> El {
-        let two_way = Access::for_sign_in(&s.url.text, &s.lib) == Access::TwoWay;
         let mut form =
             col()
                 .gap(12.)
@@ -102,31 +99,10 @@ impl Palette {
         if let Some(message) = &s.login_error {
             form = form.child(self.notice("login-error", message));
         }
-        form = form.child(
-            self.button(
-                "login",
-                if two_way {
-                    "Sign in for two-way sync"
-                } else {
-                    "Continue in browser"
-                },
-                ButtonStyle::Primary,
-                connect,
-            )
-            .h(36.),
-        );
-        if two_way {
-            form = form.child(
-                self.button(
-                    "login-uploads",
-                    "Sign in for uploads only",
-                    ButtonStyle::Secondary,
-                    |s, _| sign_in(s, Access::Upload),
-                )
+        form.child(
+            self.button("login", SIGN_IN, ButtonStyle::Primary, connect)
                 .h(36.),
-            );
-        }
-        form
+        )
     }
 
     fn approval(&self, s: &State) -> El {
@@ -151,61 +127,100 @@ impl Palette {
     }
 
     pub(super) fn reconnect(&self, compact: bool) -> El {
-        self.button(
-            "reconnect",
-            "Sign in again",
-            ButtonStyle::Primary,
-            move |s, tx| {
-                if !s.can_reconnect() {
-                    return;
-                }
-                if compact {
-                    s.show_full();
-                }
-                // Always use the host shown beside the action, even if an edit
-                // to the server field was dismissed without being submitted.
-                s.url = TextEdit::new(&s.lib.instance);
-                s.account_open = true;
-                connect(s, tx);
-            },
-        )
+        self.button("reconnect", SIGN_IN, ButtonStyle::Primary, move |s, tx| {
+            if !s.can_reconnect() {
+                return;
+            }
+            if compact {
+                s.show_full();
+            }
+            // Always use the host shown beside the action, even if an edit
+            // to the server field was dismissed without being submitted.
+            s.url = TextEdit::new(&s.lib.instance);
+            s.account_open = true;
+            connect(s, tx);
+        })
+    }
+
+    fn avatar(&self, s: &State, size: f32) -> El {
+        let circle = el()
+            .size(size, size)
+            .radius(size / 2.)
+            .clip_rounded(size / 2.)
+            .center()
+            .a11y_hidden();
+        if let Some(photo) = s.monitor.as_ref().and_then(|m| m.avatar.as_ref())
+            && photo.size().is_some()
+        {
+            return circle.pixels_fit(photo.pixels(), rune::SurfaceFit::Fill);
+        }
+        let initials: String = s
+            .user
+            .name()
+            .split_whitespace()
+            .filter_map(|word| word.chars().next())
+            .take(2)
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        circle
+            .fill(self.fg)
+            .child(txt(initials, size * 0.41, 600., self.on_ink))
     }
 
     pub(super) fn account_button(&self, s: &State) -> El {
-        let title = if s.sign_in.is_some() {
+        let signed_in = s.connected && s.sign_in.is_none() && !s.user.name().is_empty();
+        let title = if signed_in {
+            s.user.name()
+        } else if s.sign_in.is_some() {
             "Signing in"
         } else if s.connected || !s.lib.instance.is_empty() {
             hostname(&s.lib.instance)
         } else {
-            "Sign in"
+            SIGN_IN
         };
-        self.action("connection", title, |s, tx| {
-            s.account_open = true;
-            if s.connected
-                && let Some(monitor) = &s.monitor
-            {
-                monitor.storage();
-            } else if s.sign_in.is_none() && !s.connected {
-                tx.focus("url", false);
-            }
-        })
-        .expanded(s.account_open)
-        .has_popup(rune::HasPopup::Dialog)
-        .controls("account")
-        .max_w(240.)
-        .min_w(0.)
-        .shrink()
-        // The chevron ends where the page does.
-        .mr(-INSET)
-        .gap(6.)
-        .hover_group()
-        .child(
-            txt(title, 13., 500., self.muted)
+        let label = if signed_in {
+            format!("Account menu for {title}")
+        } else {
+            title.into()
+        };
+        let mut button = self
+            .action("connection", &label, |s, tx| {
+                s.account_open = true;
+                if s.connected
+                    && let Some(monitor) = &s.monitor
+                {
+                    monitor.storage();
+                } else if s.sign_in.is_none() && !s.connected {
+                    tx.focus("url", false);
+                }
+            })
+            .expanded(s.account_open)
+            .has_popup(rune::HasPopup::Dialog)
+            .controls("account")
+            .max_w(240.)
+            .min_w(0.)
+            .shrink()
+            // Align the chevron with the window margin.
+            .mr(-INSET)
+            .gap(6.)
+            .hover_group();
+        if signed_in {
+            button = button.h(40.).min_w(70.).child(self.avatar(s, 30.));
+        }
+        if !signed_in || self.viewport.0 >= 660. {
+            button = button.child(
+                txt(
+                    title,
+                    13.,
+                    500.,
+                    if signed_in { self.fg } else { self.muted },
+                )
                 .group_color(self.fg)
                 .min_w(0.)
                 .truncate_middle(),
-        )
-        .child(icon(&DOWN, 14.).color(self.faint).group_color(self.fg))
+            );
+        }
+        button.child(icon(&DOWN, 14.).color(self.faint).group_color(self.fg))
     }
 
     fn account_details(&self, s: &State) -> El {
@@ -225,49 +240,51 @@ impl Palette {
         };
         let full = fraction.is_some_and(|used| used >= 0.9);
         // Keep the actions in place as the storage request completes.
-        let mut meter = el().h(3.).w_full();
+        let mut meter = el().h(4.).w_full();
         if let Some(fraction) = fraction {
             meter = meter.key("quota").radius(2.).fill(self.border).child(
-                el().w_frac(fraction as f32).h(3.).radius(2.).fill(if full {
+                el().w_frac(fraction as f32).h(4.).radius(2.).fill(if full {
                     self.signal
                 } else {
                     self.fg
                 }),
             );
         }
-        let fact = |name: &str, value: El| {
-            row()
-                .center_y()
-                .gap(12.)
-                .child(self.hint(name))
-                .child(flex())
-                .child(value)
-        };
+        let name = s.user.name();
+        let mut identity = col().grow(1.).min_w(0.).gap(3.).child(
+            txt(name, 15., 600., self.fg)
+                .key("username")
+                .truncate()
+                .help_when_truncated(name),
+        );
+        if name != s.user.username {
+            let handle = format!("@{}", s.user.username);
+            identity = identity.child(self.hint(&handle).truncate().help_when_truncated(handle));
+        }
         col()
             .px(14.)
-            .py(12.)
-            .gap(10.)
+            .py(14.)
+            .gap(14.)
             .child(
-                txt(&s.username, 15., 600., self.fg)
-                    .key("username")
-                    .truncate(),
+                row()
+                    .gap(12.)
+                    .center_y()
+                    .child(self.avatar(s, 40.))
+                    .child(identity),
             )
-            .child(fact(
-                "Access",
-                self.label(if s.lib.downloads.is_some() {
-                    "Uploads and downloads"
-                } else {
-                    "Uploads only"
-                }),
-            ))
             .child(
                 col()
                     .gap(8.)
-                    .child(fact(
-                        "Storage",
-                        txt(detail, 13., 500., if full { self.trouble } else { self.fg })
-                            .key("storage"),
-                    ))
+                    .child(
+                        row()
+                            .center_y()
+                            .child(self.hint("Storage"))
+                            .child(flex())
+                            .child(
+                                txt(detail, 13., 500., if full { self.trouble } else { self.fg })
+                                    .key("storage"),
+                            ),
+                    )
                     .child(meter),
             )
     }
@@ -309,48 +326,81 @@ impl Palette {
 
     pub(super) fn account_panel(&self, s: &State) -> El {
         let wide = (self.viewport.0 - 24.).clamp(240., 320.);
-        let narrow = (self.viewport.0 - 24.).clamp(240., 280.);
         let panel = self
             .dialog("account", "Funkbild account")
             .modal(true, |s: &mut State| s.account_open = false)
-            .anchored_fit("connection", rune::Side::Bottom, rune::Align::End, 14.);
+            .anchored_fit("connection", rune::Side::Bottom, rune::Align::End, 8.);
         if s.sign_in.is_some() {
             return panel.w(wide).padding(14.).child(self.approval(s));
         }
-        let appearance = col().padding(10.).child(self.appearance(s));
         if !s.connected {
             return panel
                 .w(wide)
                 .child(col().padding(14.).child(self.sign_in_form(s)))
                 .child(self.line())
-                .child(appearance);
+                .child(col().padding(10.).child(self.appearance(s)));
         }
         let url = s.lib.instance.clone();
+        let open = "Open web app in browser";
         panel
-            .w(narrow)
+            .w(wide)
             .child(self.account_details(s))
             .child(self.line())
             .child(
-                col()
-                    .padding(4.)
+                col().padding(4.).child(
+                    self.action("open-server", open, move |s, tx| {
+                        s.account_open = false;
+                        if tx.open_url(&url).is_err() {
+                            s.error = "Could not open the Funkbild web app in your browser".into();
+                        }
+                    })
+                    .h(50.)
                     .child(
-                        self.action("open-server", "Open Funkbild", move |s, tx| {
-                            s.account_open = false;
-                            if tx.open_url(&url).is_err() {
-                                s.error = "Could not open Funkbild in your browser".into();
-                            }
-                        })
-                        .child(self.label("Open Funkbild")),
-                    )
-                    .child(
-                        self.action("disconnect", "Sign out", |s, _| {
-                            s.account_open = false;
-                            s.send(Command::Disconnect);
-                        })
-                        .child(self.label("Sign out")),
+                        col()
+                            .min_w(0.)
+                            .grow(1.)
+                            .gap(3.)
+                            .child(self.label(open))
+                            .child(
+                                self.small(hostname(&s.lib.instance))
+                                    .key("account-host")
+                                    .truncate_middle()
+                                    .help(&s.lib.instance),
+                            ),
                     ),
+                ),
             )
             .child(self.line())
-            .child(appearance)
+            .children(s.lib.has_active_folder().then(|| {
+                let title = "Automatic sync";
+                self.action("sync-toggle", title, State::toggle)
+                    .role("switch")
+                    .checked(s.lib.running)
+                    .ml(4.)
+                    .mr(4.)
+                    .mt(4.)
+                    .child(self.label(title))
+                    .child(flex())
+                    .child(self.switch_track(s.lib.running, false))
+            }))
+            .child(
+                row()
+                    .center_y()
+                    .px(14.)
+                    .py(8.)
+                    .child(self.label("Appearance"))
+                    .child(flex())
+                    .child(self.appearance(s)),
+            )
+            .child(self.line())
+            .child(
+                col().padding(4.).child(
+                    self.action("disconnect", "Sign out", |s, _| {
+                        s.account_open = false;
+                        s.send(Command::Disconnect);
+                    })
+                    .child(self.label("Sign out")),
+                ),
+            )
     }
 }

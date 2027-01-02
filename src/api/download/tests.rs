@@ -25,18 +25,11 @@ fn item(id: &str, updated: &str) -> Value {
     })
 }
 
-fn source() -> Original {
+fn source() -> LibraryClip {
     serde_json::from_value::<Item>(item(ID, FIRST))
         .unwrap()
-        .original(OWNER)
+        .owned(OWNER)
         .unwrap()
-        .unwrap()
-}
-
-fn fixture() -> (Api, tiny_http::Server) {
-    let (mut api, server) = test_api();
-    api.access = Access::TwoWay;
-    (api, server)
 }
 
 fn send_page(server: &tiny_http::Server, cursor: Option<&str>, since: Option<&str>, data: Value) {
@@ -49,8 +42,7 @@ fn send_page(server: &tiny_http::Server, cursor: Option<&str>, since: Option<&st
             .any(|h| h.field.equiv("Authorization") && h.value.as_str() == "Bearer scoped-token")
     );
     let q: std::collections::BTreeMap<_, _> = url.query_pairs().collect();
-    assert_eq!(q["status"], "ready");
-    assert_eq!(q["media"], "video");
+    assert!(!q.contains_key("status") && !q.contains_key("media"));
     assert_eq!(q.get("cursor").map(|s| s.as_ref()), cursor);
     assert_eq!(q.get("updatedSince").map(|s| s.as_ref()), since);
     r.respond(Response::from_string(data.to_string())).unwrap();
@@ -61,16 +53,8 @@ fn mp4(body: &[u8]) -> Response<std::io::Cursor<Vec<u8>>> {
 }
 
 #[test]
-fn upload_only_cannot_list_or_download_and_restores_require_the_owner() -> Result<()> {
+fn restores_require_the_owner() -> Result<()> {
     let (api, server) = test_api();
-    assert!(api.originals(OWNER, None, None).is_err());
-    assert!(api.original(OWNER, ID).is_err());
-    assert!(
-        api.download(&source(), &mut Vec::new(), |_, _| Ok(()))
-            .is_err()
-    );
-    assert!(server.try_recv()?.is_none());
-    let (api, server) = fixture();
     let thread = std::thread::spawn(move || {
         for (key, value) in [
             ("authorId", json!(ID)),
@@ -97,7 +81,7 @@ fn upload_only_cannot_list_or_download_and_restores_require_the_owner() -> Resul
 
 #[test]
 fn catalogue_uses_all_pages_and_does_not_advance_after_bad_pages() -> Result<()> {
-    let (api, server) = fixture();
+    let (api, server) = test_api();
     let other = Uuid::new_v4().to_string();
     let thread = std::thread::spawn(move || {
         send_page(
@@ -165,7 +149,7 @@ fn owner_listing_recovers_legacy_dates_and_picks_up_later_publication() -> Resul
     use crate::library::{Record, Stamp};
     use std::time::SystemTime;
     use time::macros::datetime;
-    let (api, server) = fixture();
+    let (api, server) = test_api();
     let thread = std::thread::spawn(move || {
         send_page(
             &server,
@@ -212,8 +196,130 @@ fn owner_listing_recovers_legacy_dates_and_picks_up_later_publication() -> Resul
 }
 
 #[test]
+fn library_is_complete_without_a_destination_and_never_queues_on_demand() -> Result<()> {
+    let (api, server) = test_api();
+    let thread = std::thread::spawn(move || {
+        let mut processing = item(&Uuid::new_v4().to_string(), LATER);
+        processing["status"] = json!("processing");
+        let mut image = item(&Uuid::new_v4().to_string(), LATER);
+        image["mediaKind"] = json!("image");
+        let mut zero = item(&Uuid::new_v4().to_string(), LATER);
+        zero["sourceSizeBytes"] = Value::Null;
+        send_page(
+            &server,
+            None,
+            None,
+            json!({"items":[item(ID,FIRST),processing,image,zero],"nextCursor":null}),
+        );
+    });
+    let mut lib = Library {
+        library: Some(crate::LibraryMode::OnDemand),
+        running: true,
+        account: OWNER.into(),
+        ..Default::default()
+    };
+    let mut incoming = Incoming::default();
+    let scan = Scan::default();
+    assert!(
+        incoming
+            .plan(&api, &lib, &Default::default(), || false)?
+            .is_empty()
+    );
+    assert_eq!(incoming.catalogue.rows(&lib, &scan).unwrap().len(), 4);
+    lib.downloads = Some("downloads".into());
+    assert!(
+        incoming
+            .plan(&api, &lib, &Default::default(), || false)?
+            .is_empty()
+    );
+    assert!(crate::activity::log(&lib, &scan, &Default::default(), &incoming).is_empty());
+    lib.library = Some(crate::LibraryMode::KeepOriginals);
+    assert_eq!(
+        incoming
+            .plan(&api, &lib, &Default::default(), || false)?
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [ID]
+    );
+    thread.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn posters_are_authenticated_and_reject_unexpected_content() -> Result<()> {
+    let (api, server) = test_api();
+    let thread = std::thread::spawn(move || {
+        for mime in ["image/jpeg", "text/html"] {
+            let req = request(&server);
+            assert_eq!(
+                req.url(),
+                format!("/api/v1/clips/{ID}/media/thumbnail?v=cover")
+            );
+            assert!(req.headers().iter().any(
+                |h| h.field.equiv("Authorization") && h.value.as_str() == "Bearer scoped-token"
+            ));
+            req.respond(
+                Response::from_data(vec![255, 216, 255, 217])
+                    .with_header(Header::from_bytes("Content-Type", mime).unwrap()),
+            )
+            .unwrap();
+        }
+    });
+    let id = Uuid::parse_str(ID)?;
+    assert_eq!(api.poster(id, "cover")?, [255, 216, 255, 217]);
+    assert!(api.poster(id, "cover").is_err());
+    thread.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn cuts_use_the_reviewed_playback_version_and_never_pair_the_original() -> Result<()> {
+    let (api, server) = test_api();
+    let thread = std::thread::spawn(move || {
+        for version in ["cut1", "cut1", "changed"] {
+            let req = request(&server);
+            assert_eq!(req.url(), format!("/api/v1/clips/{ID}/media/source"));
+            let tag = format!("\"src-{version}\"");
+            req.respond(mp4(b"cut").with_header(Header::from_bytes("ETag", tag).unwrap()))
+                .unwrap();
+        }
+    });
+    let dir = tempfile::tempdir()?;
+    let mut lib = Library {
+        library: Some(crate::LibraryMode::OnDemand),
+        downloads: Some(dir.path().canonicalize()?),
+        ..Default::default()
+    };
+    let mut clip = source();
+    let media = Media::Cut("cut1".into());
+    let save = |clip: &LibraryClip| {
+        downloads::save(&api, &lib, clip, &media, |_, _, total, _| {
+            assert_eq!(total, 3);
+            Ok(())
+        })
+    };
+    assert!(save(&clip).is_err());
+    clip.clip.trim_start_ms = Some(0);
+    clip.clip.source_version = Some("cut1".into());
+    let (path, record) = save(&clip)?;
+    assert_ne!(save(&clip)?.0, path);
+    assert!(save(&clip).is_err());
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), 2);
+    assert_eq!(std::fs::read(&path)?, b"cut");
+    lib.cuts.insert(path.clone(), record.stamp);
+    let mut scan = Scan::default();
+    scan.include_downloads(&lib)?;
+    assert!(scan.clips.contains_key(&path));
+    assert!(scan.ready(&scan, &lib).is_empty());
+    assert!(!lib.synced(&path, record.stamp));
+    assert!(crate::recent::latest(&lib, &scan).is_empty());
+    thread.join().unwrap();
+    Ok(())
+}
+
+#[test]
 fn paused_sync_lists_for_restore_only_and_respects_retries_when_resumed() -> Result<()> {
-    let (api, server) = fixture();
+    let (api, server) = test_api();
     let thread = std::thread::spawn(move || {
         let mut no_size = item(&Uuid::new_v4().to_string(), LATER);
         no_size["sourceSizeBytes"] = Value::Null;
@@ -226,18 +332,20 @@ fn paused_sync_lists_for_restore_only_and_respects_retries_when_resumed() -> Res
     });
     let mut lib = Library {
         account: OWNER.into(),
+        library: Some(crate::LibraryMode::KeepOriginals),
         downloads: Some("originals".into()),
         ..Default::default()
     };
     let mut incoming = Incoming::default();
     let mut sizes = std::collections::HashSet::new();
     assert!(incoming.plan(&api, &lib, &sizes, || false)?.is_empty());
-    assert_eq!(incoming.pending, 1);
+    assert_eq!(incoming.catalogue.pending(&lib).len(), 1);
     lib.running = true;
     sizes.insert(8);
     assert!(incoming.plan(&api, &lib, &sizes, || false)?.is_empty());
     assert_eq!(
-        incoming.pending, 1,
+        incoming.catalogue.pending(&lib).len(),
+        1,
         "size equality only defers, never pairs"
     );
     sizes.clear();
@@ -260,10 +368,18 @@ fn paused_sync_lists_for_restore_only_and_respects_retries_when_resumed() -> Res
     Ok(())
 }
 
+fn missing(list: &Catalogue, lib: &Library, scan: &Scan) -> Vec<downloads::Row> {
+    list.rows(lib, scan)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.copy == downloads::CopyState::Missing)
+        .collect()
+}
+
 #[test]
 fn changed_local_files_survive_restore_and_removed_copies_stay_removed_after_restart() -> Result<()>
 {
-    let (api, server) = fixture();
+    let (api, server) = test_api();
     let thread = std::thread::spawn(move || {
         send_page(
             &server,
@@ -289,7 +405,8 @@ fn changed_local_files_survive_restore_and_removed_copies_stay_removed_after_res
     let mut source = source();
     source.clip.title = "../some\\..//CON:\n💻 ?<>*".repeat(20);
     assert_eq!(list.pending(&lib), [source.id]);
-    let (path, record) = downloads::save(&api, &lib, &source, |_, _, _| Ok(()))?;
+    let (path, record) =
+        downloads::save(&api, &lib, &source, &Media::Original, |_, _, _, _| Ok(()))?;
     assert_eq!(path.parent(), Some(folder.as_path()));
     assert_eq!(path.extension().unwrap(), "mp4");
     assert_eq!(record.slug.as_deref(), Some("control"));
@@ -299,14 +416,14 @@ fn changed_local_files_survive_restore_and_removed_copies_stay_removed_after_res
     );
     assert_eq!(std::fs::read(&path)?, b"original");
     // Crash window after the final file was placed but before library.save.
-    let (again, _) = downloads::save(&api, &lib, &source, |_, _, _| Ok(()))?;
+    let (again, _) = downloads::save(&api, &lib, &source, &Media::Original, |_, _, _, _| Ok(()))?;
     assert_eq!(path, again);
     lib.finish(path.clone(), record, None);
     lib.save(&db)?;
     let mut scan = Scan::default();
     scan.include_downloads(&lib)?;
     assert!(scan.ready(&scan, &lib).is_empty());
-    assert!(list.missing(&lib, &scan).is_empty());
+    assert!(missing(&list, &lib, &scan).is_empty());
     // Simulate the owner removing the copy, then putting a different file of
     // the same length at the same path before requesting a one-off restore.
     std::fs::remove_file(&path)?;
@@ -315,7 +432,7 @@ fn changed_local_files_survive_restore_and_removed_copies_stay_removed_after_res
     let mut scan = Scan::default();
     scan.include_downloads(&lib)?;
     assert!(list.pending(&lib).is_empty());
-    assert_eq!(list.missing(&lib, &scan).len(), 1);
+    assert_eq!(missing(&list, &lib, &scan).len(), 1);
     lib.metadata.insert(
         ID.into(),
         crate::recent::Metadata {
@@ -323,24 +440,75 @@ fn changed_local_files_survive_restore_and_removed_copies_stay_removed_after_res
             unavailable: true,
         },
     );
-    assert!(list.missing(&lib, &scan).is_empty());
+    assert!(missing(&list, &lib, &scan).is_empty());
     lib.metadata.clear();
     std::fs::write(&path, b"preserve")?;
-    let (restored, copy) = downloads::save(&api, &lib, &source, |_, _, _| Ok(()))?;
+    let (restored, copy) =
+        downloads::save(&api, &lib, &source, &Media::Original, |_, _, _, _| Ok(()))?;
     assert_ne!(restored, path);
     assert_eq!(std::fs::read(&path)?, b"preserve");
     assert_eq!(std::fs::read(&restored)?, b"original");
     lib.finish(restored.clone(), copy, None);
     scan.include_downloads(&lib)?;
-    assert!(list.missing(&lib, &scan).is_empty());
+    assert!(missing(&list, &lib, &scan).is_empty());
     assert!(list.pending(&lib).is_empty());
     thread.join().unwrap();
     Ok(())
 }
 
 #[test]
+fn missing_media_keeps_the_clip_until_funkbild_confirms_it_is_gone() -> Result<()> {
+    let (api, server) = test_api();
+    let thread = std::thread::spawn(move || {
+        let mut clip = item(ID, FIRST);
+        clip["trimStartMs"] = json!(0);
+        clip["sourceVersion"] = json!("cut1");
+        send_page(
+            &server,
+            None,
+            None,
+            json!({"items":[clip],"nextCursor":null}),
+        );
+        for (endpoint, status) in [("source", 200), ("original", 200), ("original", 404)] {
+            let media = request(&server);
+            assert_eq!(media.url(), format!("/api/v1/clips/{ID}/media/{endpoint}"));
+            media.respond(Response::empty(404)).unwrap();
+            let check = request(&server);
+            assert_eq!(check.url(), format!("/api/v1/clips/{ID}"));
+            check
+                .respond(Response::from_string(clip.to_string()).with_status_code(status))
+                .unwrap();
+        }
+    });
+    let mut incoming = Incoming::default();
+    incoming.catalogue.refresh(&api, OWNER, || false)?;
+    let id = Uuid::parse_str(ID)?;
+    let source = incoming.catalogue.get(&id).unwrap().clone();
+    let fetch = |media| {
+        let mut bytes = Vec::new();
+        let err = api
+            .download(&source, &media, &mut bytes, |_, _, _| Ok(()))
+            .unwrap_err();
+        assert!(bytes.is_empty());
+        err
+    };
+
+    incoming.failure(ID, true, &fetch(Media::Cut("cut1".into())));
+    assert!(incoming.catalogue.get(&id).is_some());
+    assert!(incoming.error.contains("cut"));
+    incoming.failure(ID, false, &fetch(Media::Original));
+    assert!(incoming.catalogue.get(&id).is_some());
+    assert!(incoming.failed[ID].reason.contains("original"));
+    incoming.failure(ID, false, &fetch(Media::Original));
+    assert!(incoming.catalogue.get(&id).is_none());
+    assert!(!incoming.failed.contains_key(ID));
+    thread.join().unwrap();
+    Ok(())
+}
+
+#[test]
 fn failed_cancelled_or_redirected_transfers_leave_no_partial_files() -> Result<()> {
-    let (api, server) = fixture();
+    let (api, server) = test_api();
     let thread = std::thread::spawn(move || {
         request(&server).respond(mp4(b"short")).unwrap();
         request(&server)
@@ -354,28 +522,32 @@ fn failed_cancelled_or_redirected_transfers_leave_no_partial_files() -> Result<(
             )
             .unwrap();
         request(&server).respond(Response::empty(401)).unwrap();
-        request(&server)
-            .respond(
-                Response::empty(429).with_header(Header::from_bytes("Retry-After", "85").unwrap()),
-            )
-            .unwrap();
+        let limited =
+            || Response::empty(429).with_header(Header::from_bytes("Retry-After", "85").unwrap());
+        request(&server).respond(limited()).unwrap();
+        request(&server).respond(Response::empty(404)).unwrap();
+        let check = request(&server);
+        assert_eq!(check.url(), format!("/api/v1/clips/{ID}"));
+        check.respond(limited()).unwrap();
     });
     let tmp = tempfile::tempdir()?;
     let lib = Library {
         downloads: Some(tmp.path().canonicalize()?),
         ..Default::default()
     };
-    for n in 0..6 {
-        let Err(error) = downloads::save(&api, &lib, &source(), |_, done, _| {
-            ensure!(n != 2 || done < 8, "cancelled");
-            Ok(())
-        }) else {
+    for n in 0..7 {
+        let Err(error) =
+            downloads::save(&api, &lib, &source(), &Media::Original, |_, done, _, _| {
+                ensure!(n != 2 || done < 8, "cancelled");
+                Ok(())
+            })
+        else {
             panic!("unexpected completed download")
         };
         match n {
             2 => assert_eq!(error.to_string(), "cancelled"),
             4 => assert!(error.is::<SessionExpired>()),
-            5 => assert_eq!(
+            5 | 6 => assert_eq!(
                 error.downcast_ref::<RateLimited>().unwrap().0,
                 Duration::from_secs(85)
             ),
@@ -395,7 +567,6 @@ fn interrupted_bytes_are_resumed_only_against_the_same_original() -> Result<()> 
             client: crate::api::client()?,
             origin: format!("http://{}", listener.local_addr()?),
             token: "scoped-token".into(),
-            access: Access::TwoWay,
         };
         let thread = std::thread::spawn(move || -> Result<()> {
             let tag = "\"orig-0123456789abcdef\"";
@@ -431,7 +602,7 @@ fn interrupted_bytes_are_resumed_only_against_the_same_original() -> Result<()> 
             Ok(())
         });
         let mut bytes = Vec::new();
-        let result = api.download(&source(), &mut bytes, |_, _| Ok(()));
+        let result = api.download(&source(), &Media::Original, &mut bytes, |_, _, _| Ok(()));
         assert_eq!(result.is_err(), changed);
         assert_eq!(
             &bytes[..],

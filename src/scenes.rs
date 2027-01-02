@@ -5,20 +5,80 @@ use std::{path::Path, time::SystemTime};
 
 type Scene = (&'static str, fn(&mut State));
 pub(super) const SCENES: &[Scene] = &[
-    ("two-way", |s| {
+    ("no-clips", |s| {
         sample(s);
-        s.page = Page::TwoWay;
-        s.download_target = Some("/home/player/Videos/Funkbild".into());
+        s.page = Page::Library;
+        s.connected = false;
+        s.recent.clear();
     }),
-    ("two-way-error", |s| {
+    ("no-clips-tray", |s| {
+        no_folders(s);
+        s.compact = true;
+    }),
+    ("library", sample_library),
+    ("empty-library", |s| {
         sample(s);
-        s.page = Page::TwoWay;
-        s.download_target = Some("/home/player/Videos/Funkbild".into());
-        s.error = "Sign-in declined. Upload-only access is unchanged.".into();
+        s.page = Page::Library;
+        s.lib.library = Some(LibraryMode::OnDemand);
+        s.recent.clear();
+        s.browser.rows = Some(Vec::new());
     }),
-    ("manage-two-way", |s| {
+    ("light-library", |s| {
+        sample_library(s);
+        s.appearance = ColorScheme::Light;
+    }),
+    ("library-detail", |s| {
+        sample_library(s);
+        s.browser.selected = Some(uuid::Uuid::from_u128(1));
+    }),
+    ("library-playing", |s| {
+        sample_library(s);
+        let id = uuid::Uuid::from_u128(1);
+        s.play_clip(id, "ab0123456789abcd".into());
+        if let Some(path) = preview_files().first() {
+            let player = rune::Player::file(path);
+            player.play();
+            let playback = s.browser.playback.as_mut().unwrap();
+            playback.failed = false;
+            playback.player = Some(player);
+        }
+    }),
+    ("folder-children", |s| {
+        sample(s);
+        s.browse(s.lib.roots.first().cloned(), 0);
+    }),
+    ("save-clip", |s| {
+        sample_library(s);
+        s.browser.selected = Some(uuid::Uuid::from_u128(1));
+        s.browser.saving = s.browser.selected;
+    }),
+    ("library-error", |s| {
+        sample(s);
+        s.page = Page::Library;
+        s.error = "Could not load your clips.".into();
+    }),
+    ("download-setup", |s| {
+        sample_library(s);
+        s.page = Page::Downloads;
+        s.lib.running = false;
+    }),
+    ("download-settings", |s| {
         sample_downloads(s);
-        s.page = Page::TwoWay;
+        s.page = Page::Downloads;
+    }),
+    ("archive", |s| {
+        sample_library(s);
+        s.page = Page::Downloads;
+        s.download_target = Some("/home/player/Videos/Funkbild".into());
+        s.download_mode = Some(LibraryMode::KeepOriginals);
+    }),
+    ("light-archive", |s| {
+        sample_library(s);
+        s.page = Page::Downloads;
+        s.lib.running = false;
+        s.download_target = Some("/home/player/Downloads/Funkbild".into());
+        s.download_mode = Some(LibraryMode::KeepOriginals);
+        s.appearance = ColorScheme::Light;
     }),
     ("downloads", sample_downloads),
     ("light-downloads", |s| {
@@ -27,16 +87,14 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     ("restore", |s| {
         sample_downloads(s);
-        s.page = Page::Recent;
-    }),
-    ("server-only", |s| {
-        sample_downloads(s);
-        s.page = Page::ServerOnly;
+        s.browser.scope = browser::Scope::Missing;
+        s.navigate(Page::Library);
+        s.browser.filter();
     }),
     ("downloading", |s| {
         sample_transfer(s, false, false);
         s.lib.downloads = Some("/home/player/Videos/Funkbild".into());
-        s.pending_downloads = 12;
+        s.lib.library = Some(LibraryMode::KeepOriginals);
         s.progress.as_mut().unwrap().phase = transfer::Phase::Downloading(uuid::Uuid::from_u128(3));
     }),
     ("downloading-tray", |s| {
@@ -143,16 +201,10 @@ pub(super) const SCENES: &[Scene] = &[
         s.lib.running = false;
         s.folders.retain(|dir, _| s.lib.roots.contains(dir));
     }),
-    ("no-folders", |s| {
-        sample(s);
-        s.lib = Library {
-            instance: s.lib.instance.clone(),
-            account: s.lib.account.clone(),
-            signed_in: true,
-            ..Default::default()
-        };
-        s.folders.clear();
-        s.recent.clear();
+    ("no-folders", no_folders),
+    ("light-no-folders", |s| {
+        no_folders(s);
+        s.appearance = ColorScheme::Light;
     }),
     ("sync-off", |s| {
         sample(s);
@@ -185,8 +237,9 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     ("connect", |_| {}),
     ("reconnect", reconnect),
-    ("reconnect-two-way", |s| {
+    ("reconnect-library", |s| {
         reconnect(s);
+        s.lib.library = Some(LibraryMode::KeepOriginals);
         s.lib.downloads = Some("/home/player/Videos/Funkbild".into());
         s.account_open = true;
     }),
@@ -209,6 +262,11 @@ pub(super) const SCENES: &[Scene] = &[
         sample(s);
         s.account_open = true;
     }),
+    ("library-account", |s| {
+        sample_library(s);
+        s.user.display_name = Some("Alex Walker".into());
+        s.account_open = true;
+    }),
     ("quota", |s| {
         sample(s);
         s.account_open = true;
@@ -227,13 +285,27 @@ pub(super) const SCENES: &[Scene] = &[
     }),
 ];
 
+fn no_folders(s: &mut State) {
+    sample(s);
+    s.lib = Library {
+        instance: s.lib.instance.clone(),
+        account: s.lib.account.clone(),
+        signed_in: true,
+        library: Some(LibraryMode::OnDemand),
+        ..Default::default()
+    };
+    s.folders.clear();
+    s.recent.clear();
+    s.browser.rows = Some(Vec::new());
+}
+
 pub(super) fn reconnect(s: &mut State) {
     sample(s);
     s.connected = false;
     s.lib.end_session();
     s.lib.account = "saved-account".into();
     s.recent.clear();
-    s.username.clear();
+    s.user = Default::default();
     s.storage = recent::Storage::default();
     s.url = TextEdit::new(&s.lib.instance);
 }
@@ -243,7 +315,7 @@ pub(super) fn sample(s: &mut State) {
     s.lib.signed_in = true;
     s.lib.running = true;
     s.lib.instance = "https://funkbild.example".into();
-    s.username = "player".into();
+    s.user.username = "player".into();
     s.storage = recent::Storage::Usage(api::StorageUsage {
         used_bytes: 18 << 30,
         quota_bytes: Some(50 << 30),
@@ -296,16 +368,64 @@ pub(super) fn sample(s: &mut State) {
 }
 
 pub(super) fn sample_downloads(s: &mut State) {
+    sample_library(s);
+    s.page = Page::Folders;
+    s.lib.library = Some(LibraryMode::KeepOriginals);
+    s.lib.downloads = Some("/home/player/Videos/Funkbild".into());
+}
+
+pub(super) fn sample_library(s: &mut State) {
+    use downloads::{CopyState, Row};
     sample_files(s);
     s.folder = None;
-    s.page = Page::Folders;
-    s.lib.downloads = Some("/home/player/Videos/Funkbild".into());
-    s.server_only.push(api::Original {
-        id: uuid::Uuid::from_u128(3),
-        updated: time::OffsetDateTime::now_utc(),
-        size: 540_000_000,
-        clip: s.metadata["3"].clip.clone().unwrap(),
-    });
+    s.page = Page::Library;
+    s.lib.library = Some(LibraryMode::OnDemand);
+    let mut rows = Vec::new();
+    for (i, (title, game)) in [
+        ("Last second defuse", "Counter-Strike 2"),
+        ("Last squad standing", "Apex Legends"),
+        ("Warmup", "Counter-Strike 2"),
+        ("The long way down", "ELDEN RING"),
+        ("Off the back wall", "Rocket League"),
+        ("One more round", "Counter-Strike 2"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = uuid::Uuid::from_u128(i as u128 + 1);
+        let clip = serde_json::from_value(serde_json::json!({
+            "title":title,"game":game,"status":"ready","privacy": if i==1 {"public"} else {"private"},
+            "createdAt":"2021-10-14T12:00:00Z", "mediaKind":"video","sourceContentType":"video/mp4",
+            "sourceSizeBytes":540_000_000,"sourceDurationMs":180000,"durationMs":if i==0 {18000}else{180000},
+            "trimStartMs":(i==0).then_some(152000),"sourceVersion":"ab0123456789abcd",
+            "renditions":[{"name":"720p","height":720,"version":"sample720"},{"name":"480p","height":480,"version":"sample480"}]
+        })).unwrap();
+        rows.push(Row {
+            source: api::LibraryClip {
+                id,
+                updated: time::OffsetDateTime::now_utc(),
+                clip,
+            }
+            .into(),
+            copy: match i {
+                1 => CopyState::Here("/home/player/Videos/Last squad standing.mp4".into()),
+                2 => CopyState::Missing,
+                _ => CopyState::New,
+            },
+        });
+    }
+    for (video, row) in preview_files().iter().cycle().zip(&rows) {
+        if let Some(frame) = transfer::thumbnail(video) {
+            let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+            let image = cache.load(frame);
+            image.wait().expect("Decode library poster");
+            s.browser
+                .posters
+                .insert(row.source.id, ("sample".into(), image));
+        }
+    }
+    s.browser.rows = Some(rows);
+    s.browser.filter();
 }
 
 /// Videos to take pictures from, separated like `PATH`.
@@ -362,7 +482,7 @@ fn sample_transfer(s: &mut State, compact: bool, finished: bool) {
 pub(super) fn sample_metadata(s: &mut State, compact: bool) {
     sample(s);
     s.compact = compact;
-    s.page = Page::Recent;
+    s.page = Page::Library;
     for (i, (title, game, status, privacy)) in [
         ("Overtime on Mirage", "Counter-Strike 2", "ready", "public"),
         (

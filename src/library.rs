@@ -17,6 +17,14 @@ pub struct Rule {
     pub enabled: bool,
     pub game: Option<Game>,
 }
+/// Folder selection never grants read access or starts an archive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryMode {
+    OnDemand,
+    KeepOriginals,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Library {
     #[serde(alias = "root", deserialize_with = "read_roots")]
@@ -28,7 +36,11 @@ pub struct Library {
     pub instance: String,
     pub account: String,
     pub signed_in: bool,
-    /// Two-way sync is opt-in. Older libraries stay upload-only.
+    #[serde(default)]
+    pub library: Option<LibraryMode>,
+    /// Current cut exports are snapshots, never original pairs or upload candidates.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cuts: BTreeMap<PathBuf, Stamp>,
     #[serde(default)]
     pub downloads: Option<PathBuf>,
     /// Completed transfers in either direction and pending upload checkpoints.
@@ -140,6 +152,19 @@ fn read_roots<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet<PathBuf
 }
 
 impl Library {
+    pub fn has_session(&self) -> bool {
+        self.signed_in && self.library.is_some()
+    }
+
+    pub fn first_sign_in(&self) -> bool {
+        !self.signed_in
+            && self.instance.is_empty()
+            && self.account.is_empty()
+            && self.roots.is_empty()
+            && self.library.is_none()
+            && self.downloads.is_none()
+    }
+
     // Keep the server, account, folder rules and checkpoints for a later sign-in.
     pub fn end_session(&mut self) {
         self.signed_in = false;
@@ -298,13 +323,26 @@ impl Library {
             self.running = false;
         }
     }
+    pub fn archive(&self) -> bool {
+        self.library == Some(LibraryMode::KeepOriginals) && self.downloads.is_some()
+    }
+
+    pub fn connect_library(&mut self) {
+        // A new grant is on demand. A reconnect keeps the existing archive choice.
+        self.library.get_or_insert(LibraryMode::OnDemand);
+    }
+
+    pub fn disconnect_library(&mut self) {
+        self.library = None;
+        self.downloads = None;
+        self.stop_if_empty();
+    }
+
     pub fn has_folders(&self) -> bool {
-        self.downloads.is_some()
-            || !self.requested.is_empty()
-            || self.rules.values().any(|r| r.enabled)
+        self.archive() || !self.requested.is_empty() || self.rules.values().any(|r| r.enabled)
     }
     pub fn has_active_folder(&self) -> bool {
-        self.downloads.is_some()
+        self.archive()
             || !self.requested.is_empty()
             || self.rules.keys().any(|dir| self.active(dir))
     }
@@ -345,7 +383,11 @@ impl Library {
         changed
     }
 
-    pub fn update_metadata(&mut self, cache: crate::recent::Cache) {
+    pub fn update_metadata(&mut self, mut cache: crate::recent::Cache) {
+        // Browsing a private clip alone should leave no record in library.json.
+        let paired: std::collections::HashSet<_> =
+            self.uploads.values().map(|r| r.id.as_str()).collect();
+        cache.retain(|id, _| paired.contains(id.as_str()) || self.retired.contains(id));
         // The monitor sends whole snapshots. An unchanged entry can be
         // older than a publication we just learned of via the owner list.
         let previous = std::mem::take(&mut self.metadata);
@@ -378,7 +420,7 @@ impl Library {
 
     pub fn load(path: &Path) -> Result<Self> {
         match fs::read(path) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes).context("Cannot read saved library")?),
+            Ok(bytes) => serde_json::from_slice(&bytes).context("Cannot read saved library"),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
         }
@@ -405,6 +447,11 @@ impl Scan {
             return Ok(());
         };
         lib.check_downloads(dir)?;
+        for (path, expected) in &lib.cuts {
+            if path.parent() == Some(dir) && stamp(path).ok().as_ref() == Some(expected) {
+                self.clips.insert(path.clone(), *expected);
+            }
+        }
         for (path, record) in lib
             .uploads
             .range(dir.clone()..)
@@ -418,6 +465,12 @@ impl Scan {
             }
         }
         Ok(())
+    }
+
+    pub fn forget_downloads(&mut self, lib: &Library) {
+        if let Some(dir) = &lib.downloads {
+            self.clips.retain(|p, _| !p.starts_with(dir));
+        }
     }
 
     pub fn matches(&self, path: &Path, record: &Record) -> bool {
@@ -504,6 +557,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn first_sign_in_survives_restart_without_enabling_downloads() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("library.json");
+        let mut lib = Library::default();
+        assert!(lib.first_sign_in());
+        lib.connect_library();
+        lib.account = "owner".into();
+        lib.instance = "https://clips.example".into();
+        lib.signed_in = true;
+        lib.save(&path)?;
+        let mut saved = Library::load(&path)?;
+        assert!(!saved.first_sign_in());
+        assert!(saved.has_session());
+        assert_eq!(saved.library, Some(LibraryMode::OnDemand));
+        assert!(saved.downloads.is_none() && !saved.archive() && !saved.running);
+        saved.library = Some(LibraryMode::KeepOriginals);
+        saved.downloads = Some(tmp.path().to_owned());
+        saved.end_session();
+        saved.connect_library();
+        assert!(saved.archive());
+        saved.disconnect_library();
+        assert!(!saved.first_sign_in());
+        Ok(())
+    }
+
+    #[test]
+    fn a_saved_destination_does_not_enable_automatic_downloads() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("library.json");
+        for old in [None, Some(tmp.path().to_path_buf())] {
+            let mut raw = serde_json::to_value(Library {
+                signed_in: true,
+                downloads: old.clone(),
+                ..Default::default()
+            })?;
+            raw.as_object_mut().unwrap().remove("library");
+            fs::write(&path, serde_json::to_vec(&raw)?)?;
+            let mut lib = Library::load(&path)?;
+            assert!(!lib.archive());
+            assert_eq!(lib.library, None);
+            assert!(!lib.has_session());
+            lib.library = Some(LibraryMode::OnDemand);
+            lib.save(&path)?;
+            let saved = Library::load(&path)?;
+            assert_eq!(saved.library, Some(LibraryMode::OnDemand));
+            assert_eq!(saved.downloads, old);
+            assert!(!saved.has_active_folder());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn destinations_and_recording_roots_never_overlap_in_either_direction() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let base = tmp.path().canonicalize()?;
@@ -517,6 +622,7 @@ mod tests {
             assert!(lib.check_downloads(&dir).is_err());
         }
         assert!(lib.check_downloads(&downloads).is_ok());
+        lib.library = Some(LibraryMode::KeepOriginals);
         lib.downloads = Some(downloads.clone());
         lib.running = true;
         lib.remove(&root);

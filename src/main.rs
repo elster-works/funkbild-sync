@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod activity;
 mod api;
+mod browser;
 mod downloads;
 mod files;
 mod games;
@@ -32,9 +33,8 @@ enum Page {
     #[default]
     Folders,
     Activity,
-    Recent,
-    TwoWay,
-    ServerOnly,
+    Library,
+    Downloads,
 }
 #[derive(Default)]
 struct State {
@@ -44,18 +44,22 @@ struct State {
     popup: Option<rune::WindowHandle>,
     lib: Library,
     connected: bool,
-    username: String,
+    user: api::Account,
     storage: recent::Storage,
     folders: BTreeMap<PathBuf, usize>,
     files: files::Index,
     folder: Option<PathBuf>,
+    local_player: Option<files::LocalPlayer>,
+    player_waker: Option<rune::Waker>,
+    player_status: Option<(rune::PlayerState, u64)>,
     file_page: usize,
     reuploads: BTreeSet<String>,
-    restores: BTreeSet<String>,
+    pending_saves: BTreeMap<String, api::Media>,
+    // Uncommitted choices on the Downloads page.
     download_target: Option<PathBuf>,
-    server_only: Vec<api::Original>,
-    pending_downloads: usize,
-    restore_page: usize,
+    download_mode: Option<LibraryMode>,
+    browser: browser::Browser,
+    posters: Option<browser::Posters>,
     previews: Option<files::Previews>,
     recent: Vec<recent::Recent>,
     activity: Vec<activity::Entry>,
@@ -131,6 +135,9 @@ impl State {
     }
 
     fn send(&mut self, c: Command) {
+        if matches!(c, Command::Disconnect | Command::Expired) {
+            self.browser.select(None);
+        }
         if let Some(worker) = &self.worker {
             worker.send(c)
         } else if cfg!(debug_assertions) && self.app.is_none() {
@@ -142,10 +149,14 @@ impl State {
                     self.folders.retain(|dir, _| !dir.starts_with(&p));
                 }
                 Command::Running(on) => self.lib.running = on,
-                Command::Downloads(folder) => {
-                    self.lib.downloads = folder;
+                Command::Downloads(folder, archive) => {
+                    self.lib.downloads = Some(folder);
+                    self.lib.library = Some(if archive {
+                        LibraryMode::KeepOriginals
+                    } else {
+                        LibraryMode::OnDemand
+                    });
                     self.lib.stop_if_empty();
-                    self.download_target = None;
                     self.sign_in = None;
                     self.navigate(Page::Folders);
                 }
@@ -172,6 +183,41 @@ impl State {
                 recent::LIMIT
             })
     }
+    fn popup_spec() -> rune::SharedWindowSpec<Self> {
+        let options = rune::WindowOptions::default()
+            .borderless(true)
+            .always_on_top(true)
+            .resizable(false)
+            .min_size(SMALL)
+            .max_size(SMALL)
+            .transparent(cfg!(target_os = "macos"))
+            // Take keyboard input without activating the main window behind the popup.
+            .macos(|window| {
+                window
+                    .nonactivating_panel(true)
+                    .shadow(true)
+                    .corner_radius(12.)
+            });
+        rune::SharedWindowSpec::new("controls", "Funkbild Sync controls", SMALL, ui::compact)
+            .options(options)
+            // Focus may move to another surface while the primary window hides.
+            // Keep compact mode open until an explicit dismissal.
+            .on_key(|_, event, tx| {
+                if event.key == rune::Key::Escape {
+                    tx.close_window();
+                    return true;
+                }
+                false
+            })
+            .on_close(|s, _| s.popup = None)
+            .on_open_failed(|s, why, _| {
+                s.error = format!("Cannot open tray controls. {why}");
+                if let Some(app) = &s.app {
+                    app.open()
+                }
+            })
+    }
+
     fn show_popup(&mut self, token: Option<String>) {
         let Some(app) = &self.app else {
             self.compact = true;
@@ -184,35 +230,7 @@ impl State {
         if let Some(monitor) = &self.monitor {
             monitor.open(self.recent_rows(true).map(|(_, r)| r.remote.id.clone()));
         }
-        let options = rune::WindowOptions::default()
-            .borderless(true)
-            .always_on_top(true)
-            .resizable(false)
-            .min_size(SMALL)
-            .max_size(SMALL)
-            // Rounded like the system's own menu bar popovers. Other desktops keep a plain window.
-            .transparent(cfg!(target_os = "macos"))
-            .macos(|window| window.shadow(true).corner_radius(12.));
-        let spec =
-            rune::SharedWindowSpec::new("controls", "Funkbild Sync controls", SMALL, ui::compact)
-                .options(options)
-                // Focus may move to another surface while the primary window hides.
-                // Keep compact mode open until an explicit dismissal.
-                .on_key(|_, event, tx| {
-                    if event.key == rune::Key::Escape {
-                        tx.close_window();
-                        return true;
-                    }
-                    false
-                })
-                .on_close(|s, _| s.popup = None)
-                .on_open_failed(|s, why, _| {
-                    s.error = format!("Cannot open tray controls. {why}");
-                    if let Some(app) = &s.app {
-                        app.open()
-                    }
-                });
-        let window = app.open_shared_window(spec);
+        let window = app.open_shared_window(Self::popup_spec());
         window.place(
             rune::DisplayTarget::UnderPointer,
             rune::OverlayPlacement::AtPointer {
@@ -238,11 +256,13 @@ impl State {
         }
     }
     fn navigate(&mut self, page: Page) {
+        self.browser.select(None);
         self.account_open = false;
         self.removing = None;
         self.uploading_all = false;
         self.download_target = None;
-        self.restore_page = 0;
+        self.download_mode = None;
+        self.browser.saving = None;
         self.page = page;
         self.browse(None, 0);
         self.picker = None;
@@ -311,13 +331,24 @@ fn main() {
         saved_appearance()
     };
     let mut app = App::new(AppSpec::<State> {
-        setup: Some(|s, wake| s.images = Some(rune::ImageCache::new(wake))),
-        poll: Some(|s, _, _| {
+        setup: Some(|s, wake| {
+            s.player_waker = Some(wake.clone());
+            s.images = Some(rune::ImageCache::new(wake));
+        }),
+        on_key: Some(State::player_key),
+        poll: Some(|s, _, tx| {
+            let changed = s.poll_player(tx);
+            let artwork_ready = s.browser.poll_artwork();
+            let avatar_ready = s.monitor.as_mut().is_some_and(recent::Monitor::poll_avatar);
             s.follow_search()
+                || s.follow_library_search()
                 || s.connected
                     && s.picker.is_some()
                     && s.games.sender.is_some()
                     && s.games.search(&s.query.text, false)
+                || artwork_ready
+                || avatar_ready
+                || changed
         }),
         // Fontsource's variable face has "ExtraLight" in its internal family name.
         families: ("Mona Sans ExtraLight, Inter", "ui-monospace"),
@@ -376,6 +407,9 @@ fn main() {
                     .release_gpu_when_closed()
                     // On macOS only the menu bar icon stays while no window is open.
                     .on_close(|s, _| {
+                        s.local_player = None;
+                        s.browser.playback = None;
+                        s.browser.expanded = false;
                         if let Some(app) = &s.app {
                             app.set_dock_icon(false);
                         }

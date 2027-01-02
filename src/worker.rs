@@ -3,7 +3,7 @@ use crate::transfer::{self, Event, Progress};
 use crate::{
     State,
     activity::{self, Uploads},
-    api::{Access, Api, RateLimited, SessionExpired},
+    api::{Api, Media, RateLimited, SessionExpired},
     downloads::{self, Incoming},
     library::*,
 };
@@ -21,8 +21,8 @@ use std::{
 };
 
 pub enum Command {
-    Connect(String, Access),
-    Downloads(Option<PathBuf>),
+    Connect(String),
+    Downloads(PathBuf, bool),
     Disconnect,
     Root(PathBuf),
     Remove(PathBuf),
@@ -37,14 +37,19 @@ pub enum Command {
 }
 enum Request {
     Control(Command),
+    #[cfg(test)]
+    WhenIdle(mpsc::Sender<()>),
     Reupload(PathBuf, String),
-    Restore(String),
+    Download(String, Media, Option<PathBuf>),
     Upload(Vec<PathBuf>),
     Skip(PathBuf),
 }
 enum Job {
     Upload(PathBuf, Option<String>),
-    Download { id: String, manual: bool },
+    Download {
+        id: String,
+        request: Option<(Media, Option<PathBuf>)>,
+    },
 }
 
 #[derive(Default)]
@@ -70,7 +75,7 @@ impl Queue {
             self.prefer_download = false;
             Some(Job::Download {
                 id: self.downloads.pop_front()?,
-                manual: false,
+                request: None,
             })
         } else {
             self.prefer_download = true;
@@ -93,8 +98,8 @@ impl Worker {
     pub fn reupload(&self, path: PathBuf, id: String) {
         let _ = self.tx.send(Request::Reupload(path, id));
     }
-    pub fn restore(&self, id: String) {
-        let _ = self.tx.send(Request::Restore(id));
+    pub fn download(&self, id: String, media: Media, folder: Option<PathBuf>) {
+        let _ = self.tx.send(Request::Download(id, media, folder));
     }
     /// Queue recordings regardless of their folder's switch.
     pub fn upload(&self, paths: Vec<PathBuf>) {
@@ -118,8 +123,8 @@ impl Worker {
                     s.error = format!("Sync stopped. {e}");
                     s.worker = None;
                     s.connected = false;
+                    s.clear_browser();
                     s.reuploads.clear();
-                    s.restores.clear();
                     s.sign_in = None;
                     s.progress = None;
                 });
@@ -140,6 +145,15 @@ fn data_dir() -> Result<PathBuf> {
     )
 }
 
+fn destination(lib: &Library, selected: &Path) -> Result<PathBuf> {
+    let dir = selected
+        .canonicalize()
+        .context("Cannot open the selected download folder")?;
+    lib.check_downloads(&dir)?;
+    tempfile::NamedTempFile::new_in(&dir).context("Cannot write to the selected folder")?;
+    Ok(dir)
+}
+
 /// `api` is only set by tests, which have no keyring to restore a session from.
 fn run(
     app: &AppHandle<State>,
@@ -154,7 +168,7 @@ fn run(
     let path = dir.join("library.json");
     let mut lib = Library::load(&path)?;
     let mut error = String::new();
-    let mut restore_pending = lib.signed_in && api.is_none();
+    let mut restore_pending = lib.has_session() && api.is_none();
     let mut scan = Scan::default();
     let mut deadline = Instant::now();
     let mut retry_restore = deadline;
@@ -170,16 +184,34 @@ fn run(
     if lib.signed_in {
         app.update(move |s, _| s.metadata = initial);
     }
+    #[cfg(test)]
+    let mut idle = Vec::<mpsc::Sender<()>>::new();
     loop {
         let wait = if queue.is_empty() {
             deadline.saturating_duration_since(Instant::now())
         } else {
             Duration::ZERO
         };
+        // A control can schedule a scan without running it immediately. Only
+        // acknowledge test callers once that scan and its transfers have drained.
+        #[cfg(test)]
+        if !wait.is_zero() {
+            for sender in idle.drain(..) {
+                let _ = sender.send(());
+            }
+        }
         let job = match rx.recv_timeout(wait) {
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            #[cfg(test)]
+            Ok(Request::WhenIdle(sender)) => {
+                idle.push(sender);
+                continue;
+            }
             Ok(Request::Reupload(path, id)) => Some(Job::Upload(path, Some(id))),
-            Ok(Request::Restore(id)) => Some(Job::Download { id, manual: true }),
+            Ok(Request::Download(id, media, folder)) => Some(Job::Download {
+                id,
+                request: Some((media, folder)),
+            }),
             Ok(Request::Upload(paths)) => {
                 for p in paths {
                     if lib.request(p.clone(), &scan) {
@@ -212,7 +244,7 @@ fn run(
                 if matches!(
                     cmd,
                     Command::Connect(..)
-                        | Command::Downloads(_)
+                        | Command::Downloads(..)
                         | Command::Running(true)
                         | Command::Stop(_)
                 ) {
@@ -223,23 +255,17 @@ fn run(
                     Command::Connect(..)
                         | Command::Remove(_)
                         | Command::Root(_)
-                        | Command::Downloads(_)
+                        | Command::Downloads(..)
                 );
                 let result = (|| -> Result<()> {
                     match cmd {
-                        Command::Connect(url, access) => {
-                            let two_way = access == Access::TwoWay;
-                            ensure!(
-                                !two_way || access == Access::for_sign_in(&url, &lib),
-                                "Turn on two-way sync after signing in to this server."
-                            );
+                        Command::Connect(url) => {
                             restore_pending = false;
                             lib.running = false;
                             lib.save(&path)?;
                             let (a, user) = Api::login(
                                 &url,
-                                access,
-                                two_way.then_some(lib.account.as_str()),
+                                Api::library_account(&url, &lib),
                                 interrupted,
                                 |phase| {
                                     app.update(move |s, _| s.sign_in = Some(phase));
@@ -254,80 +280,50 @@ fn run(
                                 lib.skipped.clear();
                                 lib.requested.clear();
                                 lib.metadata.clear();
+                                lib.cuts.clear();
+                                scan.forget_downloads(&lib);
+                                lib.disconnect_library();
                             }
-                            if !two_way {
-                                lib.downloads = None;
-                            }
+                            lib.connect_library();
                             incoming = Incoming::default();
                             snapshots = None;
                             uploads.run(true);
                             retry_uploads = Instant::now();
                             lib.instance = a.origin.clone();
-                            lib.account = user.id;
+                            lib.account.clone_from(&user.id);
                             lib.signed_in = true;
-                            app.update(move |s, _| s.username = user.username);
+                            app.update(move |s, _| s.user = user);
                             crate::games::start(a.clone(), app.clone());
                             api = Some(a);
                         }
-                        Command::Downloads(selected) => {
-                            ensure!(api.is_some(), "Sign in to Funkbild first");
-                            let folder = selected
-                                .map(|p| p.canonicalize())
-                                .transpose()
-                                .context("Cannot open the selected download folder")?;
-                            if let Some(dir) = &folder {
-                                lib.check_downloads(dir)?;
-                                tempfile::NamedTempFile::new_in(dir)
-                                    .context("Cannot write to the selected folder")?;
-                            }
-                            let changing_access = folder.is_some() != lib.downloads.is_some();
-                            let mut previous = None;
-                            if changing_access {
-                                let (next, user) = Api::login(
-                                    &lib.instance,
-                                    Access::for_downloads(folder.is_some()),
-                                    Some(&lib.account),
-                                    interrupted,
-                                    |phase| app.update(move |s, _| s.sign_in = Some(phase)),
-                                )
-                                .map_err(|why| {
-                                    let mode = if folder.is_some() {
-                                        "Upload-only"
-                                    } else {
-                                        "Two-way"
-                                    };
-                                    anyhow::anyhow!(
-                                        "{}. {mode} access is unchanged.",
-                                        why.to_string().trim_end_matches('.')
-                                    )
-                                })?;
-                                previous = api.replace(next.clone());
-                                snapshots = None;
-                                app.update(move |s, _| {
-                                    s.monitor = None;
-                                    s.username = user.username;
-                                });
-                                crate::games::start(next, app.clone());
-                            }
-                            if let Some(dir) = &lib.downloads {
-                                scan.clips.retain(|p, _| !p.starts_with(dir));
-                            }
-                            lib.downloads = folder;
+                        Command::Downloads(selected, archive) => {
+                            ensure!(
+                                api.is_some() && lib.library.is_some(),
+                                "Sign in to Funkbild first"
+                            );
+                            // A missing drive must never prevent stopping the archive.
+                            let folder = if !archive && lib.downloads.as_ref() == Some(&selected) {
+                                selected
+                            } else {
+                                destination(&lib, &selected)?
+                            };
+                            scan.forget_downloads(&lib);
+                            lib.downloads = Some(folder);
+                            lib.library = Some(if archive {
+                                LibraryMode::KeepOriginals
+                            } else {
+                                LibraryMode::OnDemand
+                            });
                             lib.stop_if_empty();
-                            lib.save(&path)?;
-                            incoming = Incoming::default();
+                            incoming.resume();
                             app.update(|s, _| s.navigate(crate::Page::Folders));
-                            if let Some(old) = previous
-                                && old.disconnect(&lib.account).is_err()
-                            {
-                                error = "Sync mode changed. Check the old device session in Funkbild’s security settings.".into();
-                            }
                         }
                         Command::Disconnect | Command::Expired => {
                             restore_pending = false;
                             lib.end_session();
                             if matches!(cmd, Command::Disconnect) {
-                                lib.downloads = None;
+                                scan.forget_downloads(&lib);
+                                lib.disconnect_library();
                             }
                             incoming = Incoming::default();
                             lib.save(&path)?;
@@ -409,13 +405,9 @@ fn run(
             {
                 if restore_pending && Instant::now() >= retry_restore {
                     restore_pending = false;
-                    match Api::restore(
-                        &lib.instance,
-                        &lib.account,
-                        Access::for_downloads(lib.downloads.is_some()),
-                    ) {
+                    match Api::restore(&lib.instance, &lib.account) {
                         Ok((a, user)) => {
-                            app.update(move |s, _| s.username = user.username);
+                            app.update(move |s, _| s.user = user);
                             crate::games::start(a.clone(), app.clone());
                             api = Some(a);
                             error.clear();
@@ -457,9 +449,8 @@ fn run(
                 }
                 uploads.observe(&next, &scan);
                 queue.clear();
-                if let Err(e) = next.include_downloads(&lib) {
-                    incoming.error = e.to_string();
-                } else if lib.downloads.is_some()
+                let folder_error = next.include_downloads(&lib).err();
+                if lib.library.is_some()
                     && let Some(a) = api.as_ref()
                 {
                     let interrupted = || version.load(Ordering::SeqCst) != generation;
@@ -473,7 +464,11 @@ fn run(
                     }
                     match incoming.plan(a, &lib, &upload_sizes, interrupted) {
                         Ok(downloads) => {
-                            queue.downloads = downloads;
+                            if let Some(e) = folder_error {
+                                incoming.error = e.to_string();
+                            } else {
+                                queue.downloads = downloads;
+                            }
                             if incoming.catalogue.apply_dates(&mut lib) {
                                 lib.save(&path)?;
                             }
@@ -639,10 +634,12 @@ fn run(
                     }
                 }
             });
-        } else if let Some(Job::Download { id, manual }) = job {
+        } else if let Some(Job::Download { id, request }) = job {
+            let manual = request.is_some();
+            let (media, folder) = request.unwrap_or((Media::Original, None));
             // The queue may predate a completed, deduplicated upload.
             if !manual && (lib.uploads.values().any(|r| r.id == id) || lib.retired.contains(&id)) {
-                incoming.transferred(&id, false);
+                incoming.transferred(&id);
                 continue;
             }
             let interrupted = || version.load(Ordering::SeqCst) != generation;
@@ -650,11 +647,14 @@ fn run(
                 ensure!(!interrupted(), "Sync interrupted");
                 let api = api.as_ref().context("Sign in to Funkbild first")?;
                 ensure!(!incoming.limited(), "Funkbild downloads will retry shortly");
+                ensure!(lib.library.is_some(), "Sign in to Funkbild first");
                 let source = if manual {
                     ensure!(
-                        !lib.uploads
-                            .iter()
-                            .any(|(p, r)| r.id == id && scan.matches(p, r)),
+                        media != Media::Original
+                            || !lib
+                                .uploads
+                                .iter()
+                                .any(|(p, r)| r.id == id && scan.matches(p, r)),
                         "A local copy already exists"
                     );
                     api.original(&lib.account, &id)?
@@ -665,12 +665,23 @@ fn run(
                         .context("This clip is no longer available")?
                         .clone()
                 };
-                let total = source.size;
-                let phase = transfer::Phase::Downloading(source.id);
-                downloads::save(api, &lib, &source, |p, done, rate| {
+                if let Some(dir) = folder {
+                    ensure!(
+                        lib.downloads.is_none(),
+                        "Download folder changed. Try again."
+                    );
+                    lib.downloads = Some(destination(&lib, &dir)?);
+                    lib.save(&path)?;
+                }
+                let clip_id = source.id;
+                let phase = transfer::Phase::Downloading(clip_id);
+                downloads::save(api, &lib, &source, &media, |p, done, total, rate| {
                     ensure!(!interrupted(), "Sync interrupted");
                     let path = p.to_owned();
                     app.update(move |s, _| {
+                        if s.browser.saving == Some(clip_id) {
+                            s.browser.saving = None;
+                        }
                         s.progress = Some(Progress {
                             path,
                             total,
@@ -686,9 +697,14 @@ fn run(
             match result {
                 Ok((p, record)) => {
                     scan.clips.insert(p.clone(), record.stamp);
-                    lib.finish(p, record, None);
+                    if media == Media::Original {
+                        lib.finish(p, record, None);
+                        incoming.transferred(&id);
+                    } else {
+                        lib.cuts.insert(p, record.stamp);
+                        incoming.error.clear();
+                    }
                     lib.save(&path)?;
-                    incoming.transferred(&id, manual);
                     files_changed = true;
                 }
                 Err(e) if e.is::<SessionExpired>() => {
@@ -708,7 +724,7 @@ fn run(
             }
             app.update(move |s, _| {
                 s.progress = None;
-                s.restores.remove(&id);
+                s.pending_saves.remove(&id);
                 if refresh && let Some(monitor) = &s.monitor {
                     monitor.refresh(id);
                 }
@@ -720,6 +736,11 @@ fn run(
             let rx = snapshots
                 .get_or_insert_with(|| recent::start(a.clone(), app.clone(), lib.metadata.clone()));
             if let Some(cache) = rx.try_iter().last() {
+                for (id, meta) in &cache {
+                    if meta.unavailable {
+                        incoming.catalogue.forget(id);
+                    }
+                }
                 lib.update_metadata(cache);
                 lib.save(&path)?;
             }
@@ -749,20 +770,20 @@ fn run(
             running: lib.running,
             instance: lib.instance.clone(),
             account: lib.account.clone(),
-            signed_in: lib.signed_in,
+            signed_in: lib.has_session(),
             downloads: lib.downloads.clone(),
+            library: lib.library,
             ..Library::default()
         };
         if api.is_none() {
             snapshot.running = false;
         }
         let connected = api.is_some();
-        let server_only = if connected && lib.downloads.is_some() {
-            incoming.catalogue.missing(&lib, &scan)
+        let catalogue = if connected && lib.library.is_some() {
+            incoming.catalogue.rows(&lib, &scan)
         } else {
-            Vec::new()
+            None
         };
-        let pending_downloads = incoming.pending;
         let message = if error.is_empty() && connected && !incoming.error.is_empty() {
             incoming.error.clone()
         } else if error.is_empty() && skipped > 0 {
@@ -774,11 +795,13 @@ fn run(
             if s.lib.instance != snapshot.instance {
                 s.url = rune::TextEdit::new(&snapshot.instance);
             }
-            if !connected
-                && (matches!(s.page, crate::Page::ServerOnly | crate::Page::TwoWay)
-                    || (s.folder.is_some() && s.folder == s.lib.downloads))
-            {
-                s.navigate(crate::Page::Folders);
+            if !connected || snapshot.library.is_none() {
+                if s.page == crate::Page::Downloads
+                    || (s.folder.is_some() && s.folder == s.lib.downloads)
+                {
+                    s.navigate(crate::Page::Folders);
+                }
+                s.clear_browser();
             }
             s.lib = snapshot;
             if s.connected != connected {
@@ -788,8 +811,7 @@ fn run(
                 s.games.reset();
             }
             if !connected {
-                s.username.clear();
-                s.restores.clear();
+                s.user = Default::default();
                 s.reuploads.clear();
                 s.storage = recent::Storage::default();
                 s.monitor = None;
@@ -798,8 +820,8 @@ fn run(
                 }
             }
             s.connected = connected;
-            s.server_only = server_only;
-            s.pending_downloads = pending_downloads;
+            s.browser.rows = catalogue;
+            s.browser.filter();
             s.folders = folders;
             if let Some(files) = files {
                 s.files = files;
@@ -828,7 +850,7 @@ mod tests {
             } else {
                 assert!(matches!(
                     jobs.next(),
-                    Some(Job::Download { manual: false, .. })
+                    Some(Job::Download { request: None, .. })
                 ));
             }
         }
@@ -840,9 +862,130 @@ mod tests {
         assert!(jobs.is_empty());
     }
 
+    /// Deliver one request to the real worker, then close the queue before
+    /// its next timed scan. No keyring, window or automatic transfers.
+    fn process(dir: &Path, api: Api, request: Request) -> Result<Library> {
+        let app = rune::App::new(rune::AppSpec::new(
+            "Test",
+            (1., 1.),
+            State::default,
+            crate::ui::view,
+        ));
+        let (tx, rx) = mpsc::channel();
+        let version = u64::from(matches!(request, Request::Control(_)));
+        tx.send(request).unwrap();
+        drop(tx);
+        run(
+            &app.handle(),
+            rx,
+            Arc::new(AtomicU64::new(version)),
+            dir,
+            Some(api),
+        )?;
+        Library::load(&dir.join("library.json"))
+    }
+
+    #[test]
+    fn first_save_while_paused_remembers_the_folder_without_turning_on_the_archive() -> Result<()> {
+        use tiny_http::{Header, Response};
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let dest = dir.canonicalize()?.join("Saved");
+        std::fs::create_dir(&dest)?;
+        let (api, server) = crate::api::tests::test_api();
+        let id = uuid::Uuid::new_v4().to_string();
+        let clip = serde_json::json!({
+            "id": id, "authorId": "owner", "status": "ready", "privacy": "private",
+            "title": "Overtime", "updatedAt": "2026-12-01T10:12:34Z",
+            "mediaKind": "video", "sourceContentType": "video/mp4", "sourceSizeBytes": 8,
+            "trimStartMs": 0, "sourceVersion": "changed"
+        });
+        let owner = std::thread::spawn(move || {
+            for (endpoint, bytes) in [("source", "cut"), ("original", "original")] {
+                let next = || {
+                    server
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap()
+                        .unwrap()
+                };
+                next()
+                    .respond(Response::from_string(clip.to_string()))
+                    .unwrap();
+                let req = next();
+                assert!(req.url().ends_with(endpoint));
+                req.respond(
+                    Response::from_data(bytes.as_bytes())
+                        .with_header(Header::from_bytes("Content-Type", "video/mp4").unwrap())
+                        .with_header(Header::from_bytes("ETag", "\"src-changed\"").unwrap()),
+                )
+                .unwrap();
+            }
+        });
+        Library {
+            library: Some(LibraryMode::OnDemand),
+            signed_in: true,
+            account: "owner".into(),
+            ..Default::default()
+        }
+        .save(&dir.join("library.json"))?;
+        let lib = process(
+            dir,
+            api.clone(),
+            Request::Download(id.clone(), Media::Cut("changed".into()), Some(dest.clone())),
+        )?;
+        assert_eq!(lib.downloads.as_ref(), Some(&dest));
+        assert!(lib.uploads.is_empty() && !lib.archive() && !lib.running);
+        let cut = lib.cuts.keys().next().unwrap();
+        assert_eq!(std::fs::read(cut)?, b"cut");
+        let saved = process(
+            dir,
+            api,
+            Request::Download(id.clone(), Media::Original, None),
+        )?;
+        assert!(!saved.running && !saved.has_folders());
+        let (path, record) = saved.uploads.iter().next().unwrap();
+        assert_eq!(record.id, id);
+        assert!(record.synced.is_some());
+        assert_eq!(std::fs::read(path)?, b"original");
+        assert_eq!(saved.cuts, lib.cuts);
+        owner.join().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_the_archive_works_with_an_unmounted_drive() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let dest = dir.join("Offline");
+        let (api, _server) = crate::api::tests::test_api();
+        Library {
+            library: Some(LibraryMode::KeepOriginals),
+            downloads: Some(dest.clone()),
+            running: true,
+            signed_in: true,
+            ..Default::default()
+        }
+        .save(&dir.join("library.json"))?;
+        let saved = process(
+            dir,
+            api,
+            Request::Control(Command::Downloads(dest.clone(), false)),
+        )?;
+        assert_eq!(saved.library, Some(LibraryMode::OnDemand));
+        assert_eq!(saved.downloads, Some(dest));
+        assert!(!saved.running);
+        Ok(())
+    }
+
     /// Answers like Funkbild and remembers the titles it was asked to store.
-    fn funkbild(server: tiny_http::Server, asked: mpsc::Sender<String>, full: Arc<AtomicU64>) {
+    fn funkbild(
+        server: tiny_http::Server,
+        asked: mpsc::Sender<String>,
+        full: Arc<AtomicU64>,
+        release_part: mpsc::Receiver<()>,
+    ) {
         let mut titles = std::collections::HashMap::<String, String>::new();
+        let mut first_part = Some(release_part);
         for mut req in server.incoming_requests() {
             let url = req.url().to_owned();
             let id = url.split('/').nth(4).unwrap_or_default().to_owned();
@@ -867,9 +1010,12 @@ mod tests {
                         "ticket": {"chunkSizeBytes": 4, "uploadedParts": []}})
                 }
             } else {
-                if titles.get(&id).is_some_and(|t| t == "long") && url.contains("/parts/") {
+                if titles.get(&id).is_some_and(|t| t == "long")
+                    && url.contains("/parts/")
+                    && let Some(release) = first_part.take()
+                {
                     asked.send("part".into()).unwrap();
-                    std::thread::sleep(Duration::from_millis(150));
+                    release.recv_timeout(Duration::from_secs(10)).unwrap();
                 }
                 clip(&id)
             };
@@ -898,7 +1044,8 @@ mod tests {
         let (asked, titles) = mpsc::channel();
         let full = Arc::new(AtomicU64::new(1));
         let quota = full.clone();
-        std::thread::spawn(move || funkbild(server, asked, quota));
+        let (release, release_part) = mpsc::channel();
+        std::thread::spawn(move || funkbild(server, asked, quota, release_part));
         let app = rune::App::new(rune::AppSpec::new(
             "Test",
             (1., 1.),
@@ -914,76 +1061,73 @@ mod tests {
         let handle = app.handle();
         let dir = base.clone();
         let running = std::thread::spawn(move || run(&handle, rx, version, &dir, Some(api)));
-        let next = || titles.recv_timeout(Duration::from_secs(10)).unwrap();
-        let quiet = || titles.recv_timeout(Duration::from_millis(700)).is_err();
-        // The worker saves before its next step, so wait for the file.
-        let saved = |check: &dyn Fn(&Library) -> bool| {
-            for _ in 0..200 {
-                if Library::load(&base.join("library.json")).is_ok_and(|lib| check(&lib)) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            panic!("The library never reached the expected state");
+        let idle = || -> Result<Library> {
+            let (tx, rx) = mpsc::channel();
+            worker.tx.send(Request::WhenIdle(tx)).unwrap();
+            rx.recv_timeout(Duration::from_secs(10))
+                .context("Worker did not become idle")?;
+            Library::load(&base.join("library.json"))
         };
-        let done = |name: &str| {
-            let path = clip(name);
-            saved(&|lib| lib.uploads.get(&path).is_some_and(|r| r.synced.is_some()));
+        let done = |name: &str| -> Result<Library> {
+            let lib = idle()?;
+            assert!(lib.uploads[&clip(name)].synced.is_some(), "{name}");
+            Ok(lib)
         };
-        // Pressing play scans right away. A recording has to look the same twice.
-        let scan_twice = || {
+        let observed = || titles.try_iter().collect::<Vec<_>>();
+        // Back-to-back play commands can coalesce into one scan. Wait for
+        // the first observation before requesting the stability check.
+        let scan_twice = || -> Result<()> {
             worker.send(Command::Running(true));
-            std::thread::sleep(Duration::from_millis(150));
+            idle()?;
             worker.send(Command::Running(true));
+            Ok(())
         };
 
         // Only what gets recorded after the switch goes up by itself.
         worker.send(Command::Running(false));
         worker.send(Command::Toggle(root.clone()));
-        scan_twice();
-        assert!(quiet());
+        scan_twice()?;
+        assert!(idle()?.skipped.contains_key(&clip("old")));
+        assert!(observed().is_empty());
         std::fs::write(clip("new"), "new recording")?;
-        scan_twice();
-        assert_eq!(next(), "new");
-        done("new");
-        assert!(quiet());
+        scan_twice()?;
+        done("new")?;
+        assert_eq!(observed(), ["new"]);
 
         // An explicit upload goes ahead while sync is paused.
         worker.send(Command::Running(false));
         worker.upload(vec![clip("old")]);
-        assert_eq!(next(), "old");
-        done("old");
-        saved(&|lib| lib.requested.is_empty() && lib.skipped.is_empty() && !lib.running);
+        let lib = done("old")?;
+        assert_eq!(observed(), ["old"]);
+        assert!(lib.requested.is_empty() && lib.skipped.is_empty() && !lib.running);
 
         // One rejected recording neither repeats nor holds up the others.
         std::fs::write(clip("small"), "small")?;
-        std::thread::sleep(Duration::from_millis(20));
         std::fs::write(clip("huge"), "huge recording")?;
-        scan_twice();
-        let mut order = [next(), next()];
+        scan_twice()?;
+        done("small")?;
+        let mut order = observed();
         order.sort();
         assert_eq!(order, ["huge", "small"]);
-        done("small");
-        assert!(quiet());
         full.store(0, Ordering::SeqCst);
         worker.upload(vec![clip("huge")]);
-        assert_eq!(next(), "huge");
-        done("huge");
+        done("huge")?;
+        assert_eq!(observed(), ["huge"]);
 
         // Stop leaves the recording alone, and Upload carries on later.
         std::fs::write(clip("long"), "0123456789012345678901234567890123456789")?;
-        scan_twice();
-        assert_eq!((next(), next()), ("long".into(), "part".into()));
+        scan_twice()?;
+        assert_eq!(titles.recv_timeout(Duration::from_secs(10))?, "long");
+        assert_eq!(titles.recv_timeout(Duration::from_secs(10))?, "part");
         worker.skip(clip("long"), true);
-        saved(&|lib| lib.skipped.contains_key(&clip("long")));
-        while titles.recv_timeout(Duration::from_millis(500)).is_ok() {}
-        scan_twice();
-        assert!(quiet());
-        let sent = Library::load(&base.join("library.json"))?.uploads[&clip("long")].sent;
-        assert!(sent > 0 && sent < 40, "Sent {sent}");
+        release.send(())?;
+        assert!(idle()?.skipped.contains_key(&clip("long")));
+        scan_twice()?;
+        assert_eq!(idle()?.uploads[&clip("long")].sent, 4);
+        assert!(observed().is_empty());
         worker.upload(vec![clip("long")]);
-        assert_eq!(next(), "long");
-        done("long");
+        done("long")?;
+        assert_eq!(observed(), ["long"]);
         drop(worker);
         running.join().unwrap()
     }

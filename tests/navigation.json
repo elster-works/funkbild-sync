@@ -2,7 +2,7 @@
   "events": [
     {"t": 0.05, "type": "tap", "key": "connection", "hold": 0.04},
     {"t": 0.35, "type": "key", "name": "Escape"},
-    {"t": 0.50, "type": "tap", "key": "recent", "hold": 0.04},
+    {"t": 0.50, "type": "tap", "key": "library", "hold": 0.04},
     {"t": 0.80, "type": "tap", "key": "folders", "hold": 0.04}
   ]
 }

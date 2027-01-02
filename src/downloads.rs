@@ -1,7 +1,7 @@
-//! Reconcile the account's ready videos with this device's transfer history.
+//! Reconcile the account’s catalogue with this device's transfer history.
 //! A missing local copy is different from a clip never seen on this device.
 use crate::{
-    api::{Api, Original, RateLimited, SessionExpired},
+    api::{Api, LibraryClip, Media, RateLimited, SessionExpired},
     library::{Library, Record, Scan, stamp},
 };
 use anyhow::{Context, Result, ensure};
@@ -9,6 +9,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io::{ErrorKind, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use time::OffsetDateTime;
@@ -25,7 +26,6 @@ const RETRY: Duration = Duration::from_secs(60);
 pub struct Incoming {
     pub catalogue: Catalogue,
     pub error: String,
-    pub pending: usize,
     limited_until: Option<Instant>,
     retry_list: Option<Instant>,
     pub failed: HashMap<String, Failure>,
@@ -52,8 +52,8 @@ impl Incoming {
         }
     }
 
-    /// Fetch metadata on startup even while paused, so old missing originals
-    /// can be restored individually. Only enqueue files while running.
+    /// Keep the catalogue current even while paused. Only automatic
+    /// downloads depend on the archive setting and automatic sync.
     pub fn plan(
         &mut self,
         api: &Api,
@@ -61,13 +61,13 @@ impl Incoming {
         upload_sizes: &HashSet<u64>,
         cancelled: impl Fn() -> bool,
     ) -> Result<VecDeque<String>> {
-        if lib.downloads.is_none()
+        if lib.library.is_none()
             || self.limited()
             || self.retry_list.is_some_and(|t| t > Instant::now())
         {
             return Ok(VecDeque::new());
         }
-        if self.catalogue.due() && (lib.running || self.catalogue.checked.is_none()) {
+        if self.catalogue.due() {
             match self.catalogue.refresh(api, &lib.account, &cancelled) {
                 Ok(()) => {
                     self.retry_list = None;
@@ -89,26 +89,28 @@ impl Incoming {
                 }
             }
         }
-        let pending = self.catalogue.pending(lib);
-        self.pending = pending.len();
-        if !lib.running {
+        if !lib.archive() || !lib.running {
             return Ok(VecDeque::new());
         }
-        Ok(pending
+        Ok(self
+            .catalogue
+            .pending(lib)
             .into_iter()
             // Prioritize local files of the same size, including those waiting
             // for a second scan. Only Funkbild's SHA-256 deduplication can match
             // the pair. If it returns another ID, download on the next scan.
-            .filter(|id| !upload_sizes.contains(&self.catalogue.items[id].size))
+            .filter(|id| {
+                !self.catalogue.items[id]
+                    .clip
+                    .original_size()
+                    .is_some_and(|size| upload_sizes.contains(&size))
+            })
             .map(|id| id.to_string())
             .filter(|id| self.failed.get(id).is_none_or(|f| f.at.elapsed() >= RETRY))
             .collect())
     }
 
-    pub fn transferred(&mut self, id: &str, manual: bool) {
-        if !manual {
-            self.pending = self.pending.saturating_sub(1);
-        }
+    pub fn transferred(&mut self, id: &str) {
         self.failed.remove(id);
         if self.failed.is_empty() {
             self.error.clear();
@@ -121,12 +123,12 @@ impl Incoming {
             self.error = rate.to_string();
         } else if crate::api::not_found(e) {
             self.catalogue.forget(id);
-            self.transferred(id, manual);
+            self.transferred(id);
             if manual {
-                self.error = "That original is unavailable on Funkbild.".into();
+                self.error = "That clip is unavailable on Funkbild.".into();
             }
         } else if manual {
-            self.error = format!("Couldn’t download the original. {}", crate::api::reason(e));
+            self.error = format!("Couldn’t download the clip. {}", crate::api::reason(e));
         } else {
             // Activity lists it, so it needs no banner.
             self.failed.insert(
@@ -143,7 +145,7 @@ impl Incoming {
 
 #[derive(Default)]
 pub struct Catalogue {
-    items: BTreeMap<Uuid, Original>,
+    items: BTreeMap<Uuid, Arc<LibraryClip>>,
     refreshed: HashSet<Uuid>,
     newest: Option<Watermark>,
     checked: Option<Instant>,
@@ -169,11 +171,11 @@ impl Catalogue {
         let mut cursor = None;
         loop {
             ensure!(!cancel(), "Sync interrupted");
-            let page = api.originals(account, since, cursor.as_deref())?;
+            let page = api.library_page(account, since, cursor.as_deref())?;
             if page.newest > newest {
                 newest = page.newest;
             }
-            batch.extend(page.items.into_iter().map(|item| (item.id, item)));
+            batch.extend(page.items.into_iter().map(|item| (item.id, Arc::new(item))));
             let Some(next) = page.next else { break };
             ensure!(
                 !next.is_empty() && cursors.insert(next.clone()),
@@ -215,14 +217,17 @@ impl Catalogue {
         let mut pending: Vec<_> = self
             .items
             .values()
-            .filter(|source| !known.contains(source.id.to_string().as_str()))
+            .filter(|source| {
+                source.clip.original_size().is_some()
+                    && !known.contains(source.id.to_string().as_str())
+            })
             .collect();
         pending.sort_by_key(|source| std::cmp::Reverse(source.updated));
         pending.into_iter().map(|source| source.id).collect()
     }
 
-    pub fn get(&self, id: &Uuid) -> Option<&Original> {
-        self.items.get(id)
+    pub fn get(&self, id: &Uuid) -> Option<&LibraryClip> {
+        self.items.get(id).map(Arc::as_ref)
     }
 
     pub fn forget(&mut self, id: &str) {
@@ -231,33 +236,79 @@ impl Catalogue {
         }
     }
 
-    /// Keep a restore action for older missing recordings beyond the recent 20.
-    pub fn missing(&self, lib: &Library, scan: &Scan) -> Vec<Original> {
-        let mut missing: HashSet<_> = lib.retired.iter().map(String::as_str).collect();
-        missing.extend(
-            lib.uploads
-                .values()
-                .filter(|r| r.synced.is_some())
-                .map(|r| r.id.as_str()),
-        );
+    /// One row per server ID. A surviving copy takes precedence over an old
+    /// path or a retired pairing. Deleting a copy never makes a clip new.
+    pub fn rows(&self, lib: &Library, scan: &Scan) -> Option<Vec<Row>> {
+        self.checked?;
+        let mut copies = HashMap::new();
         for (path, record) in &lib.uploads {
-            if scan.matches(path, record) {
-                missing.remove(record.id.as_str());
+            if record.synced.is_some() {
+                let copy = copies
+                    .entry(record.id.as_str())
+                    .or_insert(CopyState::Missing);
+                if scan.matches(path, record) {
+                    *copy = CopyState::Here(path.clone());
+                }
             }
         }
-        let mut rows: Vec<_> = missing
-            .into_iter()
-            .filter(|id| !lib.metadata.get(*id).is_some_and(|m| m.unavailable))
-            .filter_map(|id| self.items.get(&Uuid::parse_str(id).ok()?).cloned())
+        let mut rows: Vec<_> = self
+            .items
+            .values()
+            .filter_map(|source| {
+                let id = source.id.to_string();
+                if lib.metadata.get(&id).is_some_and(|m| m.unavailable) {
+                    return None;
+                }
+                let copy = copies.remove(id.as_str()).unwrap_or_else(|| {
+                    if lib.retired.contains(&id) {
+                        CopyState::Missing
+                    } else {
+                        CopyState::New
+                    }
+                });
+                Some(Row {
+                    source: source.clone(),
+                    copy,
+                })
+            })
             .collect();
-        rows.sort_by_cached_key(|r| (r.clip.title.to_lowercase(), r.id));
-        rows
+        rows.sort_by_key(|r| {
+            std::cmp::Reverse((
+                r.source.clip.posted_at().unwrap_or(r.source.updated),
+                r.source.id,
+            ))
+        });
+        Some(rows)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum CopyState {
+    Here(PathBuf),
+    Missing,
+    New,
+}
+
+#[derive(Clone)]
+pub struct Row {
+    pub source: Arc<LibraryClip>,
+    pub copy: CopyState,
+}
+
+impl Row {
+    pub fn has_download_menu(&self) -> bool {
+        self.source.clip.original_size().is_some()
+            && match self.copy {
+                CopyState::Here(_) => false,
+                CopyState::Missing => self.source.clip.cut_version().is_some(),
+                CopyState::New => true,
+            }
     }
 }
 
 // One flat, portable filename. Never accept path components, an extension or a
 // Content-Disposition filename from the server. Keep enough space for suffixes.
-pub fn filename(original: &Original, n: u32) -> String {
+pub fn filename(original: &LibraryClip, media: &Media, n: u32) -> String {
     let mut name = String::new();
     for ch in original.clip.title.chars() {
         if name.len() >= 140 {
@@ -278,7 +329,15 @@ pub fn filename(original: &Original, n: u32) -> String {
     } else {
         format!(" ({n})")
     };
-    format!("{title} [{:08x}]{suffix}.mp4", original.id.as_fields().0)
+    let kind = if matches!(media, Media::Cut(_)) {
+        " (cut)"
+    } else {
+        ""
+    };
+    format!(
+        "{title} [{:08x}]{kind}{suffix}.mp4",
+        original.id.as_fields().0
+    )
 }
 
 /// Recover a completed placement if Sync stopped before saving library.json.
@@ -308,45 +367,48 @@ fn same_file(tmp: &mut std::fs::File, destination: &Path) -> Result<bool> {
 pub fn save(
     api: &Api,
     lib: &Library,
-    original: &Original,
-    mut progress: impl FnMut(&Path, u64, f64) -> Result<()>,
+    original: &LibraryClip,
+    media: &Media,
+    mut progress: impl FnMut(&Path, u64, u64, f64) -> Result<()>,
 ) -> Result<(PathBuf, Record)> {
     let dir = lib
         .downloads
         .as_ref()
         .context("Choose a Funkbild download folder")?;
     lib.check_downloads(dir)?;
-    ensure!(
-        fs2::available_space(dir)? >= original.size.saturating_add(100 * 1024 * 1024),
-        "Not enough space in the Funkbild download folder"
-    );
     let mut tmp = tempfile::Builder::new()
         .prefix(".funkbild-")
         .suffix(".part")
         .tempfile_in(dir)
         .context("Cannot write to the Funkbild download folder")?;
-    let label = dir.join(filename(original, 1));
-    api.download(original, tmp.as_file_mut(), |done, rate| {
-        progress(&label, done, rate)
+    let label = dir.join(filename(original, media, 1));
+    let mut size = 0;
+    api.download(original, media, tmp.as_file_mut(), |done, total, rate| {
+        if size == 0 {
+            ensure!(
+                fs2::available_space(dir)? >= total.saturating_add(100 * 1024 * 1024),
+                "Not enough space in the Funkbild download folder"
+            );
+            size = total;
+        }
+        progress(&label, done, total, rate)
     })?;
     tmp.as_file().sync_all()?;
-    ensure!(
-        tmp.as_file().metadata()?.len() == original.size,
-        "Incomplete original"
-    );
+    ensure!(tmp.as_file().metadata()?.len() == size, "Incomplete video");
     let mut n = 1;
     let path = loop {
         lib.check_downloads(dir)?;
-        progress(&label, original.size, 0.)?;
-        let path = dir.join(filename(original, n));
+        progress(&label, size, size, 0.)?;
+        let path = dir.join(filename(original, media, n));
         match tmp.persist_noclobber(&path) {
             Ok(_) => break path,
             Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
                 tmp = e.file;
-                if lib
-                    .uploads
-                    .get(&path)
-                    .is_none_or(|r| r.id == original.id.to_string())
+                if *media == Media::Original
+                    && lib
+                        .uploads
+                        .get(&path)
+                        .is_none_or(|r| r.id == original.id.to_string())
                     && same_file(tmp.as_file_mut(), &path)?
                 {
                     break path;
@@ -354,7 +416,7 @@ pub fn save(
                 n += 1;
                 ensure!(n <= 100, "Too many recordings share the same filename");
             }
-            Err(e) => return Err(e.error).context("Couldn’t save the original"),
+            Err(e) => return Err(e.error).context("Couldn’t save the video"),
         }
     };
     let record = Record {
@@ -369,7 +431,7 @@ pub fn save(
             .map(|game| game.slug.clone()),
         synced: None,
         chunk: 0,
-        sent: original.size,
+        sent: size,
         dedup_key: None,
     };
     Ok((path, record))

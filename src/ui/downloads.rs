@@ -1,424 +1,329 @@
-//! Two-way sync: consent, the download folder, and clips to restore.
-use super::clips::{amount, clip_time, clip_url};
-use super::icons::RIGHT;
-use super::primitives::{
-    ButtonStyle, FORM, INSET, PAGE_GAP, SLOT, counted, flex, scroll_list, txt,
-};
+//! The destination and optional archive are independent of Library access.
+use super::clips::amount;
+use super::primitives::{ButtonStyle, FORM, PAGE_GAP, counted, flex, scroll_list, txt};
 use super::{Palette, name, place};
-use crate::{Command, Page, State, api, files, recent};
-use rune::{El, Tx, col, el, icon, row};
+use crate::{Command, LibraryMode, Page, State, api::Media};
+use rune::{El, col, el, row};
 use std::path::{Path, PathBuf};
 
-fn choose(s: &mut State, _: &mut Tx) {
+impl State {
+    pub(super) fn save_media(&mut self, id: String, media: Media) {
+        self.browser.saving = None;
+        if !self.connected || self.lib.library.is_none() || self.sign_in.is_some() {
+            return;
+        }
+        if self.lib.downloads.is_some() {
+            self.queue_media(id, media, None);
+        } else {
+            choose(self, Some((id, media)));
+        }
+    }
+
+    pub(crate) fn queue_media(&mut self, id: String, media: Media, folder: Option<PathBuf>) {
+        if self.pending_saves.contains_key(&id) {
+            return;
+        }
+        self.pending_saves.insert(id.clone(), media.clone());
+        if let Some(worker) = &self.worker {
+            worker.download(id, media, folder);
+        }
+    }
+}
+
+fn choose(s: &mut State, save: Option<(String, Media)>) {
     let Some(app) = s.app.clone() else { return };
     let account = s.lib.account.clone();
     let instance = s.lib.instance.clone();
+    let page = s.page;
     std::thread::spawn(move || {
         if let Some(path) = rfd::FileDialog::new()
-            .set_title("Choose a folder for Funkbild originals")
+            .set_title("Choose a Funkbild download folder outside your recording folders")
             .pick_folder()
         {
             app.update(move |s, _| {
-                if s.page == Page::TwoWay
+                if s.page == page
                     && s.connected
+                    && s.lib.library.is_some()
                     && s.lib.account == account
                     && s.lib.instance == instance
                     && s.sign_in.is_none()
                 {
-                    s.download_target = Some(path);
                     s.error.clear();
+                    if let Some((id, media)) = save {
+                        if s.lib.downloads.is_none() {
+                            s.queue_media(id, media, Some(path));
+                        }
+                    } else {
+                        s.download_target = Some(path);
+                    }
                 }
             });
         }
     });
 }
 
-fn configure(s: &mut State, folder: Option<PathBuf>) {
-    if !s.connected || s.sign_in.is_some() {
-        return;
-    }
-    s.error.clear();
-    if s.lib.downloads.is_some() != folder.is_some() {
-        s.sign_in = Some(api::SignIn::Checking);
-    }
-    s.send(Command::Downloads(folder));
-}
-
-/// Column widths of the restore list.
-const POSTED: f32 = 110.;
-const SIZE: f32 = 80.;
-
 impl Palette {
-    pub(super) fn offer_downloads(&self) -> El {
-        self.block([row()
-            .min_h(56.)
-            .pl(4. + INSET)
-            .pr(12.)
-            .py(10.)
-            .gap(16.)
-            .center_y()
-            .child(
-                col()
-                    .grow(1.)
-                    .min_w(0.)
-                    .gap(3.)
-                    .child(self.label("Two-way sync"))
-                    .child(
-                        self.small("Also download your clips from Funkbild to this computer.")
-                            .wrap(),
-                    ),
-            )
-            .child(
-                self.button("two-way", "Set up", ButtonStyle::Secondary, |s, _| {
-                    s.navigate(Page::TwoWay)
-                }),
-            )])
+    pub(super) fn manage_downloads(&self) -> El {
+        self.button(
+            "manage-downloads",
+            "Manage downloads",
+            ButtonStyle::Quiet,
+            |s, _| s.navigate(Page::Downloads),
+        )
     }
 
-    pub(super) fn download_folder(&self, s: &State, dir: &Path) -> El {
-        let mut heading = self.folder_heading(&name(dir), dir.parent().unwrap_or(dir));
-        let entry = |title: El, count: Option<usize>| {
-            let mut entry = row().child(title.grow(1.).min_w(0.).truncate());
-            if let Some(count) = count {
-                entry = entry.child(txt(count.to_string(), 13., 400., self.muted));
-            }
-            entry.gap(12.)
-        };
-        let fit = |row: El| row.h(44.).px(4. + INSET).radius(0.).center_y();
-        // A saved destination remains visible while reconnecting. Never
-        // present a stale count or offer Restore without the read grant.
+    pub(super) fn download_folder(&self, s: &State) -> El {
+        let mut heading = row()
+            .min_h(32.)
+            .center_y()
+            .child(txt("From Funkbild", 15., 600., self.fg))
+            .child(flex());
+        let block = col().gap(6.);
         if !s.connected {
-            let waiting = s.sign_in.is_some() || s.lib.signed_in;
-            let state = if waiting {
+            let state = if s.sign_in.is_some() || s.lib.signed_in {
                 "Connecting to Funkbild"
             } else {
                 "Sign in to resume"
             };
-            return col()
-                .gap(6.)
-                .child(heading)
-                .child(self.block([fit(entry(self.hint(state), None))]));
+            return block.child(heading).child(self.hint(state));
         }
-        heading = heading.child(flex()).child(
-            self.button("manage-downloads", "Manage", ButtonStyle::Quiet, |s, _| {
-                s.navigate(Page::TwoWay)
-            })
-            .label("Manage two-way sync"),
-        );
-        let path = dir.to_owned();
-        let link = |key: &str, title: &str, count: usize, go: Box<dyn Fn(&mut State)>| {
-            fit(self
-                .action(key, title, move |s, _| go(s))
-                .gap(12.)
-                .child(entry(self.label(title), Some(count)).grow(1.).min_w(0.))
-                .child(icon(&RIGHT, 14.).color(self.faint)))
-        };
-        let mut rows = vec![link(
-            "browse-downloads",
-            "Downloaded clips",
-            s.files.get(dir).map_or(0, Vec::len),
-            Box::new(move |s| s.browse(Some(path.clone()), 0)),
-        )];
-        if s.pending_downloads > 0 {
-            // Nothing to open here. Keep the number in line with the others.
-            rows.push(
-                fit(entry(
-                    self.hint("Waiting to download"),
-                    Some(s.pending_downloads),
-                ))
-                .child(el().w(14.)),
+        heading = heading.child(self.manage_downloads());
+        let Some(dir) = &s.lib.downloads else {
+            return block.child(heading).child(
+                self.hint("Save individual clips from Library or set up automatic downloads.")
+                    .wrap(),
             );
-        }
-        if !s.server_only.is_empty() {
-            rows.push(link(
-                "server-only",
-                "Only on Funkbild",
-                s.server_only.len(),
-                Box::new(|s| s.navigate(Page::ServerOnly)),
-            ));
-        }
-        col().gap(6.).child(heading).child(self.block(rows))
-    }
-
-    fn back_heading(&self, title: &str) -> El {
-        self.back_heading_to("back-folders", title, |s, _| s.navigate(Page::Folders))
-    }
-
-    pub(super) fn two_way(&self, s: &State) -> El {
-        let enabled = s.lib.downloads.is_some();
-        let target = s.download_target.as_ref().or(s.lib.downloads.as_ref());
-        let mut heading = self.back_heading("Two-way sync");
-        if enabled {
-            heading = heading.child(self.badge("On"));
-        }
-        let mut destination = row()
-            .min_h(56.)
-            .pl(14.)
-            .pr(12.)
-            .py(10.)
-            .gap(16.)
-            .center_y()
+        };
+        let count = s.files.get(dir).map_or(0, Vec::len);
+        let path = dir.clone();
+        let entry = self
+            .action("browse-downloads", "Browse downloads", move |s, _| {
+                s.browse(Some(path.clone()), 0)
+            })
+            .h(56.)
+            .gap(12.)
             .child(
                 col()
                     .grow(1.)
                     .min_w(0.)
                     .gap(3.)
-                    .child(self.label("Download folder"))
+                    .child(self.label(name(dir)).truncate_middle())
                     .child(
-                        self.small(match target {
-                            Some(dir) => place(dir),
-                            None => "Must be outside your recording folders".into(),
-                        })
-                        .truncate_middle(),
+                        self.small(place(dir))
+                            .truncate_middle()
+                            .help_when_truncated(dir.display().to_string()),
                     ),
-            );
-        if s.connected && s.sign_in.is_none() {
-            destination = destination.child(self.button(
-                "choose-downloads",
-                if target.is_some() {
-                    "Change"
-                } else {
-                    "Choose folder"
-                },
-                if target.is_some() {
-                    ButtonStyle::Secondary
-                } else {
-                    ButtonStyle::Primary
-                },
-                choose,
-            ));
-        }
-        let mut form = scroll_list("setup-body")
-            .max_w(FORM)
-            .gap(PAGE_GAP)
-            .pb(24.)
-            .child(
-                self.prose(
-                    "Your clips on Funkbild download to this computer as MP4 originals. That includes private clips, and footage you trimmed away. Recordings keep uploading as private drafts.",
-                ),
             )
-            .child(self.block([destination]))
-            .child(
-                self.prose(
-                    "Deleting a clip in one place keeps the copy in the other. You can restore or re-upload it later.",
-                ),
+            .child(self.hint(counted(count, "file", "files")));
+        let mut block = block.child(heading).child(self.block([entry]));
+        if s.lib.archive() {
+            block = block.child(
+                self.small("New originals download automatically while sync is running.")
+                    .wrap(),
             );
-        if !s.error.is_empty() {
-            // Keep the reason for the failure just above the retry action.
-            form = form.child(self.notice("error", &s.error));
         }
-        // While the browser has the approval, the bar shows it and can cancel.
-        if s.sign_in.is_none() {
-            form = form.child(self.two_way_action(s, enabled));
-        }
-        col()
-            .key("two-way-setup")
+        block
+    }
+
+    fn destination_row(&self, target: Option<&Path>) -> El {
+        let location = match target {
+            Some(dir) => self
+                .hint(place(dir))
+                .key("download-path")
+                .truncate_middle()
+                .help(dir.display().to_string()),
+            None => self.hint("Outside your recording folders").wrap(),
+        };
+        let words = col()
+            .min_w(0.)
             .grow(1.)
-            .min_h(0.)
-            .gap(PAGE_GAP)
-            .child(heading)
-            .child(form)
-    }
-
-    fn two_way_action(&self, s: &State, enabled: bool) -> El {
-        let stacked = self.viewport.0 < 500.;
-        let line = if stacked {
-            col().items_start().gap(8.)
-        } else {
-            row().center_y().gap(14.)
-        };
-        let note = |t: &str| {
-            let text = self.small(t).min_w(0.).shrink().wrap();
-            if stacked { text } else { text.grow(1.) }
-        };
-        if !s.connected {
-            return line.child(self.button(
-                "connect-sync",
-                "Sign in to set up",
-                ButtonStyle::Primary,
-                |s, _| s.account_open = true,
-            ));
-        }
-        if let Some(folder) = s.download_target.clone() {
-            let (title, detail) = if enabled {
-                ("Save folder", "Earlier downloads stay where they are.")
+            .gap(4.)
+            .child(self.label("Download folder"))
+            .child(location);
+        let pick = self.button(
+            "choose-downloads",
+            if target.is_some() {
+                "Change"
             } else {
-                (
-                    "Turn on two-way sync",
-                    "Your browser asks you to let this computer read your clips.",
-                )
-            };
-            return line
-                .child(self.button(
-                    "enable-downloads",
-                    title,
-                    ButtonStyle::Primary,
-                    move |s, _| configure(s, Some(folder.clone())),
-                ))
-                .child(note(detail));
-        }
-        if !enabled {
-            return line;
-        }
-        line.child(self.button(
-            "disable-downloads",
-            "Turn off two-way sync",
-            ButtonStyle::Secondary,
-            |s, _| configure(s, None),
-        ))
-        .child(note(
-            "Your browser asks you to approve uploads only. Downloaded clips stay here.",
-        ))
-    }
-
-    pub(super) fn restore(&self, s: &State, i: usize, id: &str) -> El {
-        if s.restores.contains(id) {
-            let active = matches!(s.progress.as_ref().map(|p| p.phase),
-                Some(crate::transfer::Phase::Downloading(active)) if active.to_string() == id);
-            return self.pending(if active { "Restoring" } else { "Queued" });
-        }
-        let id = id.to_owned();
-        self.button(
-            format!("restore-{i}"),
-            "Restore",
-            ButtonStyle::Secondary,
-            move |s, _| {
-                s.restore_clip(&id);
+                "Choose folder"
             },
-        )
+            if target.is_some() {
+                ButtonStyle::Secondary
+            } else {
+                ButtonStyle::Primary
+            },
+            |s, _| choose(s, None),
+        );
+        self.block([row()
+            .px(14.)
+            .py(if self.viewport.1 < 550. { 9. } else { 12. })
+            .gap(12.)
+            .center_y()
+            .child(words)
+            .child(pick)])
     }
 
-    pub(super) fn server_only(&self, s: &State) -> El {
-        let count = s.server_only.len();
-        let pages = count.div_ceil(files::PAGE_SIZE);
-        let page = s.restore_page.min(pages.saturating_sub(1));
-        let header = self.back_heading("Only on Funkbild");
-        if count == 0 {
-            let mut empty = col().grow(1.).center().gap(20.).child(
-                self.empty(
-                    "Nothing to restore",
-                    "This computer has every clip that Funkbild has.",
-                )
-                .grow(0.),
-            );
-            if let Some(dir) = s.lib.downloads.clone() {
-                empty = empty.child(self.button(
-                    "show-downloads",
-                    "Show downloaded clips",
-                    ButtonStyle::Secondary,
-                    move |s, _| {
-                        s.navigate(Page::Folders);
-                        s.browse(Some(dir.clone()), 0);
-                    },
-                ));
-            }
-            return col().grow(1.).min_h(0.).child(header).child(empty);
-        }
-        let header = if pages > 1 {
-            let pager = self.pager(page, pages, State::show_restore_page);
-            if self.viewport.0 < 480. {
-                col()
-                    .gap(8.)
-                    .child(header)
-                    .child(row().justify_end().child(pager))
-            } else {
-                header.child(flex()).child(pager)
-            }
-        } else {
-            header
+    fn mode_choice(&self, mode: LibraryMode, selected: bool) -> El {
+        let (key, title, detail) = match mode {
+            LibraryMode::OnDemand => (
+                "on-demand",
+                "Only clips I choose",
+                "Save cuts or originals from Library.",
+            ),
+            LibraryMode::KeepOriginals => (
+                "keep-originals",
+                "Keep originals",
+                "Automatically save new and existing MP4 originals, including private drafts and footage you trimmed out.",
+            ),
         };
-        let show_size = self.viewport.0 >= 660.;
-        let show_posted = self.viewport.0 >= 540.;
-        let slot = if self.viewport.0 < 500. { 92. } else { SLOT };
-        let now = time::OffsetDateTime::now_utc();
-        let mut labels = row()
-            .h(32.)
-            .pl(14.)
-            .pr(12.)
-            .gap(16.)
-            .center_y()
-            .child(self.column("Clip").grow(1.));
-        if show_posted {
-            labels = labels.child(self.column("Posted").w(POSTED));
+        let mut radio = el()
+            .size(16., 16.)
+            .radius(8.)
+            .center()
+            .border(1., self.faint);
+        if selected {
+            radio = radio
+                .fill(self.fg)
+                .child(el().size(8., 8.).radius(4.).fill(self.on_ink));
         }
-        if show_size {
-            labels = labels.child(self.column("Size").w(SIZE).align(rune::Align::End));
-        }
-        labels = labels.child(el().w(slot));
-        let mut rows = vec![labels];
-        for (i, source) in s.visible_originals().iter().enumerate() {
-            let id = source.id.to_string();
-            let meta = s.metadata.get(&id);
-            let remote = recent::Remote {
-                id: id.clone(),
-                slug: source.clip.game_ref.as_ref().map(|g| g.slug.clone()),
-            };
-            let Some(url) = clip_url(&s.lib.instance, &remote, meta) else {
-                continue;
-            };
-            let clip = meta.and_then(|m| m.clip.as_ref()).unwrap_or(&source.clip);
-            let mut words = col()
-                .grow(1.)
-                .min_w(0.)
-                .gap(3.)
-                .child(self.label(&clip.title).truncate());
-            if let Some(game) = clip.game_name() {
-                words = words.child(self.small(game).truncate());
-            }
-            let mut entry = self
-                .action(
-                    format!("original-{i}"),
-                    &format!("Open {} on Funkbild", clip.title),
-                    move |s, tx| {
-                        if tx.open_url(&url).is_err() {
-                            s.error = "Unable to open Funkbild".into();
-                        }
-                    },
+        row()
+            .key(key)
+            .role("radio")
+            .label(title)
+            .checked(selected)
+            .focusable(true)
+            .press_on_return()
+            .on_press(move |s: &mut State| s.download_mode = Some(mode))
+            .hover(self.hover)
+            .px(14.)
+            .py(if self.viewport.1 < 550. { 9. } else { 12. })
+            .gap(12.)
+            .child(radio.mt(1.).a11y_hidden())
+            .child(
+                col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .gap(4.)
+                    .child(self.label(title))
+                    .child(self.prose(detail)),
+            )
+    }
+
+    fn archive_estimate(&self, s: &State) -> El {
+        match s.browser.estimate() {
+            None => self.hint("Checking your library…"),
+            Some((0, _)) => self.hint("No new originals to download.").wrap(),
+            Some((n, size)) => row()
+                .center_y()
+                .gap(8.)
+                .child(
+                    self.hint(counted(n, "original to download", "originals to download"))
+                        .grow(1.)
+                        .min_w(0.)
+                        .wrap(),
                 )
-                .grow(1.)
-                .min_w(0.)
-                .h(48.)
-                .gap(16.)
-                .child(words);
-            if show_posted {
-                let posted = clip
-                    .posted_at()
-                    .or_else(|| source.clip.posted_at())
-                    .map(|when| clip_time(when, now))
-                    .unwrap_or_default();
-                entry = entry.child(txt(posted, 13., 400., self.muted).w(POSTED));
-            }
-            if show_size {
-                entry = entry.child(
-                    txt(amount(source.size), 13., 400., self.muted)
-                        .w(SIZE)
-                        .align(rune::Align::End),
+                .child(self.label(amount(size)).key("download-size")),
+        }
+    }
+
+    pub(super) fn download_settings(&self, s: &State) -> El {
+        let current = s.lib.downloads.as_ref();
+        let target = s.download_target.as_ref().or(current);
+        let mode = s
+            .download_mode
+            .or(s.lib.library)
+            .unwrap_or(LibraryMode::OnDemand);
+        let keep = mode == LibraryMode::KeepOriginals;
+        let archive = s.lib.archive();
+        let changed = target != current;
+        let heading = self.back_heading_to("back-folders", "Downloads", |s, _| {
+            s.navigate(Page::Folders)
+        });
+        let mut destination = col()
+            .gap(8.)
+            .child(self.destination_row(target.map(PathBuf::as_path)));
+        if changed && current.is_some() {
+            destination = destination.child(
+                self.hint("Previous downloads stay in their original folder.")
+                    .wrap(),
+            );
+        }
+        let modes = self
+            .block([
+                self.mode_choice(LibraryMode::OnDemand, !keep),
+                self.mode_choice(LibraryMode::KeepOriginals, keep),
+            ])
+            .role("radiogroup")
+            .label("What to download");
+        let mut options = col().gap(8.);
+        if self.viewport.1 >= 440. {
+            options = options.child(txt("What to download", 15., 600., self.fg));
+        }
+        options = options.child(modes);
+        if keep {
+            options = options.child(
+                self.small("Restore missing originals separately in Library.")
+                    .wrap(),
+            );
+            if !s.lib.running {
+                options = options.child(
+                    self.hint(
+                        "Downloads start when you turn on Automatic sync in the account menu.",
+                    )
+                    .wrap(),
                 );
             }
-            rows.push(
-                row()
-                    .h(56.)
-                    .pl(4.)
-                    .pr(12.)
-                    .gap(16. - INSET)
-                    .center_y()
-                    .child(entry)
-                    .child(row().w(slot).justify_end().child(self.restore(s, i, &id))),
+            options = options.child(self.archive_estimate(s));
+        } else if archive {
+            options = options.child(
+                self.hint("Stopping automatic downloads keeps your saved files.")
+                    .wrap(),
             );
         }
-        col()
+        // Keep the estimate and the action together, even in a short window.
+        let gap = if self.viewport.1 < 440. {
+            10.
+        } else {
+            PAGE_GAP
+        };
+        let mut form = scroll_list("download-options")
+            .gap(gap)
+            .pb(16.)
+            .child(destination)
+            .child(options);
+        if let Some(dir) = target
+            && (changed || archive != keep)
+            && (!keep || archive || s.browser.rows.is_some())
+        {
+            let (key, label) = match (archive, keep) {
+                (false, true) => ("start-archive", "Keep originals"),
+                (true, false) => ("stop-archive", "Stop automatic downloads"),
+                _ => ("save-folder", "Save folder"),
+            };
+            let folder = dir.clone();
+            form = form.child(
+                row()
+                    .gap(8.)
+                    .center_y()
+                    .child(flex())
+                    .child(
+                        self.button("cancel-downloads", "Cancel", ButtonStyle::Quiet, |s, _| {
+                            s.navigate(Page::Folders)
+                        }),
+                    )
+                    .child(self.button(key, label, ButtonStyle::Primary, move |s, _| {
+                        s.send(Command::Downloads(folder.clone(), keep))
+                    })),
+            );
+        }
+        let page = col()
+            .w_full()
+            .max_w(FORM)
             .grow(1.)
             .min_h(0.)
-            .gap(PAGE_GAP)
-            .child(header)
-            .child(self.prose(format!(
-                "{} missing from this computer. Restore puts the original in your download folder.",
-                counted(count, "clip is", "clips are")
-            )))
-            .child(
-                scroll_list(format!("restore-list-{page}"))
-                    .pb(24.)
-                    .child(self.block(rows)),
-            )
+            .gap(gap)
+            .child(heading)
+            .child(form);
+        col().grow(1.).min_h(0.).items_center().child(page)
     }
 }

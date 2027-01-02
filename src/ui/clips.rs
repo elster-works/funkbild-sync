@@ -1,7 +1,7 @@
 use super::Palette;
 use super::primitives::ButtonStyle;
 use crate::{Stamp, State, recent};
-use rune::{El, el};
+use rune::{El, Tx, col, el};
 use std::path::Path;
 use time::{OffsetDateTime, UtcOffset, macros::format_description};
 
@@ -103,6 +103,43 @@ impl State {
 }
 
 impl Palette {
+    pub(super) fn clip_grid(&self) -> El {
+        el().w_full().auto_fill_columns(222.).gaps(22., 16.)
+    }
+
+    pub(super) fn clip_card(
+        &self,
+        key: String,
+        title: &str,
+        picture: El,
+        info: El,
+        open: impl Fn(&mut State, &mut Tx) + 'static,
+    ) -> El {
+        col()
+            .key(key)
+            .min_w(0.)
+            .role("button")
+            .label(title)
+            .focusable(true)
+            .press_on_return()
+            .on_press(open)
+            .gap(9.)
+            .radius(6.)
+            .hover_brightness(1.08)
+            .child(picture)
+            .child(
+                col()
+                    .min_w(0.)
+                    .gap(4.)
+                    .child(
+                        super::primitives::txt(title, 14., 600., self.fg)
+                            .truncate()
+                            .help_when_truncated(title),
+                    )
+                    .child(info),
+            )
+    }
+
     /// Where a clip stands on Funkbild, or nothing until its details load.
     pub(super) fn clip_status(meta: Option<&recent::Metadata>) -> Option<&'static str> {
         let meta = meta?;

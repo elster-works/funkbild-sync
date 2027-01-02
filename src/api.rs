@@ -1,8 +1,9 @@
 //! Funkbild V1 requests shared by the worker and background readers.
 mod device;
 mod download;
-pub use device::{Access, SignIn};
-pub use download::Original;
+mod playback;
+pub use device::{Account, SignIn};
+pub use download::{LibraryClip, Media};
 
 use crate::library::{Game, Record, Stamp, stamp};
 use crate::transfer::{self, Event, Phase, Report};
@@ -35,7 +36,6 @@ pub struct Api {
     client: Client,
     pub origin: String,
     token: String,
-    access: Access,
 }
 fn client() -> Result<Client> {
     Ok(Client::builder()
@@ -207,6 +207,97 @@ impl Api {
         let usage = get_json(self.get("/me/storage").timeout(Duration::from_secs(8)))?;
         Ok(serde_json::from_value(usage)?)
     }
+
+    pub fn game_icon(&self, path: &str) -> Result<Vec<u8>> {
+        let origin = reqwest::Url::parse(&self.origin)?;
+        let url = origin.join(path)?;
+        let local =
+            url.origin() == origin.origin() && url.path().starts_with("/api/v1/assets/games/");
+        let artwork = url.scheme() == "https"
+            && url.port().is_none()
+            && url.host_str().is_some_and(|host| {
+                host == "steamgriddb.com" || host.ends_with(".steamgriddb.com")
+            });
+        ensure!(
+            url.username().is_empty() && url.password().is_none() && (local || artwork),
+            "Unexpected game icon URL"
+        );
+        // Artwork is public. Never send the device credential to an image host.
+        let response = self
+            .client
+            .get(url)
+            .timeout(Duration::from_secs(6))
+            .send()?;
+        ensure!(
+            response.status() == StatusCode::OK
+                && matches!(
+                    response
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.split(';').next()),
+                    Some(
+                        "image/webp"
+                            | "image/png"
+                            | "image/jpeg"
+                            | "image/x-icon"
+                            | "image/vnd.microsoft.icon"
+                    )
+                ),
+            "Unexpected game icon type"
+        );
+        const LIMIT: u64 = 2 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        response.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            !bytes.is_empty() && bytes.len() as u64 <= LIMIT,
+            "Invalid game icon"
+        );
+        Ok(bytes)
+    }
+
+    /// Token inspection gives us a name. The optional profile image lives on
+    /// /me. Only fetch public assets on this instance, without the device token.
+    pub fn avatar(&self, account: &str) -> Result<Option<Vec<u8>>> {
+        let timeout = Duration::from_secs(8);
+        let profile = get_json(self.get("/me").timeout(timeout))?;
+        ensure!(profile["id"] == account, "Unexpected profile account");
+        let Some(path) = profile["image"]
+            .as_str()
+            .filter(|url| url.starts_with("/api/v1/assets/users/"))
+        else {
+            return Ok(None);
+        };
+        let url = reqwest::Url::parse(&format!("{}{path}", self.origin))?;
+        ensure!(
+            url.path().starts_with("/api/v1/assets/users/") && url.path().ends_with(".webp"),
+            "Unexpected avatar path"
+        );
+        let response = self
+            .client
+            .get(url)
+            .timeout(timeout)
+            .send()?
+            .error_for_status()?;
+        ensure!(
+            response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .is_some_and(|v| v == "image/webp"),
+            "Unexpected avatar type"
+        );
+        const LIMIT: u64 = 2 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        response.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 <= LIMIT
+                && bytes.starts_with(b"RIFF")
+                && bytes.get(8..12) == Some(b"WEBP"),
+            "Invalid avatar"
+        );
+        Ok(Some(bytes))
+    }
+
     pub fn clip(&self, id: &str, etag: Option<&str>) -> Result<crate::recent::Response> {
         use crate::recent::Response;
         use reqwest::header::{ETAG, IF_NONE_MATCH};
@@ -522,7 +613,6 @@ pub mod tests {
         let fixture = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let api = Api {
             client: client().unwrap(),
-            access: Access::Upload,
             origin: format!("http://{}", fixture.server_addr()),
             token: "scoped-token".into(),
         };
@@ -534,6 +624,104 @@ pub mod tests {
             .recv_timeout(Duration::from_secs(5))
             .unwrap()
             .expect("missing Funkbild request")
+    }
+
+    #[test]
+    fn game_icons_use_public_artwork_without_device_credentials() -> Result<()> {
+        let (api, fixture) = test_api();
+        let icon = rune::encode_webp_lossless(1, 1, &[20, 40, 60, 255]).unwrap();
+        let bytes = icon.clone();
+        let path = "/api/v1/assets/games/arena.webp";
+        let worker =
+            std::thread::spawn(move || {
+                let req = request(&fixture);
+                assert_eq!(req.url(), path);
+                assert!(!req.headers().iter().any(|h| h.field.equiv("Authorization")));
+                req.respond(tiny_http::Response::from_data(bytes).with_header(
+                    tiny_http::Header::from_bytes("Content-Type", "image/webp").unwrap(),
+                ))
+                .unwrap();
+            });
+        assert_eq!(api.game_icon(path)?, icon);
+        worker.join().unwrap();
+        for invalid in [
+            "/api/v1/assets/games/../users/avatar.webp",
+            "//other.example/image.png",
+            "https://steamgriddb.com.example/icon.png",
+            "http://cdn2.steamgriddb.com/icon.png",
+        ] {
+            assert!(api.game_icon(invalid).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn game_icons_accept_and_decode_ico_artwork() -> Result<()> {
+        let (api, fixture) = test_api();
+        let server = std::thread::spawn(move || {
+            for mime in ["image/x-icon", "image/vnd.microsoft.icon"] {
+                let req = request(&fixture);
+                assert!(!req.headers().iter().any(|h| h.field.equiv("Authorization")));
+                req.respond(
+                    tiny_http::Response::from_data(include_bytes!("../assets/icon.ico").as_slice())
+                        .with_header(tiny_http::Header::from_bytes("Content-Type", mime).unwrap()),
+                )
+                .unwrap();
+            }
+        });
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        for _ in 0..2 {
+            let bytes = api.game_icon("/api/v1/assets/games/arena.ico")?;
+            let image = cache.load_resized_with_limits(
+                bytes,
+                [36., 36.],
+                2.,
+                rune::SurfaceFit::Fit,
+                rune::ImageLimits::default().with_max_source_side(2048),
+            );
+            image.wait().expect("decode game icon");
+        }
+        server.join().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn avatar_uses_only_public_images_on_the_signed_in_instance() -> Result<()> {
+        let (api, fixture) = test_api();
+        let photo = rune::encode_webp_lossless(1, 1, &[10, 20, 30, 255]).unwrap();
+        let bytes = photo.clone();
+        let server = std::thread::spawn(move || {
+            let path = "/api/v1/assets/users/player/avatar-1.webp?v=2";
+            let profile =
+                |id, image| {
+                    let req = request(&fixture);
+                    assert_eq!(req.url(), "/api/v1/me");
+                    assert!(req.headers().iter().any(|h| h.field.equiv("Authorization")
+                        && h.value.as_str() == "Bearer scoped-token"));
+                    let body = json!({"id": id, "image": image});
+                    req.respond(tiny_http::Response::from_string(body.to_string()))
+                        .unwrap();
+                };
+            profile("player", path);
+            let req = request(&fixture);
+            assert_eq!(req.url(), path);
+            assert!(!req.headers().iter().any(|h| h.field.equiv("Authorization")));
+            req.respond(
+                tiny_http::Response::from_data(bytes).with_header(
+                    "Content-Type: image/webp"
+                        .parse::<tiny_http::Header>()
+                        .unwrap(),
+                ),
+            )
+            .unwrap();
+            profile("player", "https://other.example/avatar.webp");
+            profile("other", path);
+        });
+        assert_eq!(api.avatar("player")?, Some(photo));
+        assert!(api.avatar("player")?.is_none());
+        assert!(api.avatar("player").is_err());
+        server.join().unwrap();
+        Ok(())
     }
 
     #[test]
@@ -596,7 +784,6 @@ pub mod tests {
         );
         let api = Api {
             client: client()?,
-            access: Access::Upload,
             origin,
             token: std::env::var("SYNC_TEST_TOKEN")?,
         };
@@ -717,29 +904,74 @@ pub mod tests {
         // A second device should pull the full private original once. The
         // initial uploader must not download another copy of its own work.
         let reader = Api {
-            access: Access::TwoWay,
-            token: std::env::var("SYNC_TEST_TWO_WAY")?,
+            token: std::env::var("SYNC_TEST_LIBRARY")?,
             ..api.clone()
         };
         let owner = std::env::var("SYNC_TEST_USER")?;
+        assert!(api.avatar(&owner)?.is_none());
         assert_eq!(api.get("/me/clips").send()?.status(), StatusCode::FORBIDDEN);
-        assert!(reader.originals(&owner, None, None)?.items.is_empty());
+        let listing = reader.library_page(&owner, None, None)?;
+        assert!(
+            listing
+                .items
+                .iter()
+                .any(|r| r.id.to_string() == id && r.clip.processing())
+        );
+        assert!(
+            listing
+                .items
+                .iter()
+                .all(|r| r.clip.original_size().is_none())
+        );
         checked(api.post(&format!("/fixture/ready/{id}")).send()?)?;
         let mut catalogue = crate::downloads::Catalogue::default();
         catalogue.refresh(&reader, &owner, || false)?;
         assert!(catalogue.pending(&lib).is_empty());
         let dir = tempfile::tempdir()?;
         let mut second = crate::Library {
+            library: Some(crate::LibraryMode::OnDemand),
             downloads: Some(dir.path().canonicalize()?),
             ..Default::default()
         };
         assert_eq!(catalogue.pending(&second), [Uuid::parse_str(&id)?]);
+        // A cut is a separate export. It must not satisfy the original pairing.
+        let listed = catalogue
+            .get(&Uuid::parse_str(&id)?)
+            .context("Clip not listed")?;
+        let version = listed
+            .clip
+            .thumb_version
+            .as_deref()
+            .context("Missing thumbnail")?;
+        assert_eq!(
+            reader.poster(listed.id, version)?,
+            std::fs::read(std::env::var("SYNC_TEST_POSTER")?)?
+        );
+        let version = listed.clip.cut_version().context("Missing cut")?.to_owned();
+        let active = Arc::new(());
+        let stream = reader.playback(listed.id, version.clone(), None, Arc::downgrade(&active))?;
+        let expected = std::fs::read(std::env::var("SYNC_TEST_CUT")?)?;
+        assert_eq!(stream.len(), expected.len() as u64);
+        let mut played = vec![0; expected.len()];
+        assert_eq!(stream.read_at(0, &mut played)?, expected.len());
+        assert_eq!(played, expected);
+        let cut = Media::Cut(version);
         let source = reader.original(&owner, &id)?;
+        let (saved, snapshot) =
+            crate::downloads::save(&reader, &second, &source, &cut, |_, _, _, _| Ok(()))?;
+        assert_eq!(
+            std::fs::read(&saved)?,
+            std::fs::read(std::env::var("SYNC_TEST_CUT")?)?
+        );
+        second.cuts.insert(saved, snapshot.stamp);
+        assert_eq!(catalogue.pending(&second), [source.id]);
         // A ready clip may still be encoding other playback qualities.
         assert_eq!(source.clip.status, crate::recent::Status::Ready);
         assert_eq!(source.clip.privacy, crate::recent::Privacy::Private);
         let (downloaded, received) =
-            crate::downloads::save(&reader, &second, &source, |_, _, _| Ok(()))?;
+            crate::downloads::save(&reader, &second, &source, &Media::Original, |_, _, _, _| {
+                Ok(())
+            })?;
         assert_eq!(received.posted_at, clip.posted_at());
         assert_eq!(std::fs::read(&downloaded)?, std::fs::read(&path)?);
         second.finish(downloaded.clone(), received, None);
@@ -924,7 +1156,6 @@ pub mod tests {
         let api = Api {
             client: client()?,
             origin: format!("http://{}", listener.local_addr()?),
-            access: Access::Upload,
             token: "scoped-token".into(),
         };
         let server = std::thread::spawn(move || {
@@ -1095,12 +1326,10 @@ pub mod tests {
     #[test]
     #[ignore = "run with tests/server.sh and a temporary browser session"]
     fn device_fixture() -> Result<()> {
-        for access in [Access::Upload, Access::TwoWay] {
-            approve_device(access, access)?;
-        }
+        approve_device(device::PERMISSIONS)?;
         // The Funkbild consent form allows deselecting a requested permission.
         // Never install a partial grant or leave it active on the server.
-        let err = approve_device(Access::TwoWay, Access::Upload).unwrap_err();
+        let err = approve_device(&["clips:upload_draft"]).unwrap_err();
         ensure!(
             err.to_string().contains("read access"),
             "Unexpected partial consent result: {err}"
@@ -1108,7 +1337,7 @@ pub mod tests {
         Ok(())
     }
 
-    fn approve_device(access: Access, granted: Access) -> Result<()> {
+    fn approve_device(granted: &[&str]) -> Result<()> {
         let origin = origin(&std::env::var("SYNC_TEST_URL")?)?;
         ensure!(
             origin.starts_with("http://127.0.0.1:"),
@@ -1118,7 +1347,6 @@ pub mod tests {
         let start = Instant::now();
         let (api, user) = Api::authorize(
             &origin,
-            access,
             || start.elapsed() > Duration::from_secs(8),
             |_| {},
             |url| {
@@ -1131,11 +1359,11 @@ pub mod tests {
                     "Expected device consent"
                 );
                 let mut params = confirmation.query_pairs().into_owned().collect::<Vec<_>>();
-                assert!(params.contains(&("scope".into(), access.permissions().join(" "))));
+                assert!(params.contains(&("scope".into(), "clips:read clips:upload_draft".into())));
                 assert!(params.contains(&("device_name".into(), "Funkbild Sync".into())));
                 params.push(("userId".into(), account.clone()));
                 params.push(("decision".into(), "approve".into()));
-                for permission in granted.permissions() {
+                for permission in granted {
                     params.push(("permission".into(), (*permission).into()));
                 }
                 let response = browser
